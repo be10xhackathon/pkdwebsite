@@ -14,7 +14,7 @@ const Settings = () => (
         <CardContent className="space-y-4">
           <div className="space-y-2">
             <Label>Hospital Name</Label>
-            <Input defaultValue="MedCore General Hospital" />
+            <Input defaultValue="PKD Nursing Home" />
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-2">
@@ -23,7 +23,7 @@ const Settings = () => (
             </div>
             <div className="space-y-2">
               <Label>Email</Label>
-              <Input defaultValue="admin@medcore.com" />
+              <Input defaultValue="admin@pkdnursinghome.com" />
             </div>
           </div>
           <div className="space-y-2">

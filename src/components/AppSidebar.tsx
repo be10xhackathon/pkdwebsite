@@ -51,8 +51,8 @@ export function AppSidebar() {
           </div>
           {!collapsed && (
             <div>
-              <h2 className="text-sm font-bold text-sidebar-primary-foreground">MedCore</h2>
-              <p className="text-xs text-sidebar-foreground/60">Hospital Management</p>
+              <h2 className="text-sm font-bold text-sidebar-primary-foreground">PKD Nursing Home</h2>
+              <p className="text-xs text-sidebar-foreground/60">Management System</p>
             </div>
           )}
         </div>
@@ -108,7 +108,7 @@ export function AppSidebar() {
       <SidebarFooter className="p-4">
         {!collapsed && (
           <div className="rounded-lg bg-sidebar-accent p-3">
-            <p className="text-xs text-sidebar-foreground/70">v1.0.0 — MedCore HMS</p>
+            <p className="text-xs text-sidebar-foreground/70">v1.0.0 — PKD Nursing Home</p>
           </div>
         )}
       </SidebarFooter>
