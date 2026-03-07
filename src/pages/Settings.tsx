@@ -23,7 +23,7 @@ const Settings = () => (
             </div>
             <div className="space-y-2">
               <Label>Email</Label>
-              <Input defaultValue="admin@medcore.com" />
+              <Input defaultValue="admin@pkdnursinghome.com" />
             </div>
           </div>
           <div className="space-y-2">

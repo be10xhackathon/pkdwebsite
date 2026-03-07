@@ -108,7 +108,7 @@ export function AppSidebar() {
       <SidebarFooter className="p-4">
         {!collapsed && (
           <div className="rounded-lg bg-sidebar-accent p-3">
-            <p className="text-xs text-sidebar-foreground/70">v1.0.0 — MedCore HMS</p>
+            <p className="text-xs text-sidebar-foreground/70">v1.0.0 — PKD Nursing Home</p>
           </div>
         )}
       </SidebarFooter>
