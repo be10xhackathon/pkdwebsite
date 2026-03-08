@@ -52,7 +52,7 @@ export function AppSidebar() {
           {!collapsed && (
             <div>
               <h2 className="text-sm font-bold text-sidebar-primary-foreground">PKD Nursing Home</h2>
-              <p className="text-xs text-sidebar-foreground/60">Management System</p>
+              <p className="text-xs text-sidebar-foreground/60">Hospital Management System</p>
             </div>
           )}
         </div>
