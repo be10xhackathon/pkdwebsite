@@ -7,12 +7,10 @@ import { Input } from "@/components/ui/input";
 import { Search, Plus, Mail, Phone, Star } from "lucide-react";
 
 const doctors = [
-  { name: "Dr. Sarah Smith", specialty: "Cardiologist", dept: "Cardiology", phone: "(555) 111-2222", email: "smith@medcore.com", patients: 42, rating: 4.9, status: "Available", initials: "SS" },
-  { name: "Dr. Raj Patel", specialty: "Dermatologist", dept: "Dermatology", phone: "(555) 222-3333", email: "patel@medcore.com", patients: 38, rating: 4.8, status: "In Surgery", initials: "RP" },
-  { name: "Dr. Angela Lee", specialty: "Orthopedic Surgeon", dept: "Orthopedics", phone: "(555) 333-4444", email: "lee@medcore.com", patients: 35, rating: 4.7, status: "Available", initials: "AL" },
-  { name: "Dr. James Kim", specialty: "General Surgeon", dept: "Surgery", phone: "(555) 444-5555", email: "kim@medcore.com", patients: 29, rating: 4.9, status: "On Leave", initials: "JK" },
-  { name: "Dr. Maria Jones", specialty: "Cardiologist", dept: "Cardiology", phone: "(555) 555-6666", email: "jones@medcore.com", patients: 45, rating: 4.6, status: "Available", initials: "MJ" },
-  { name: "Dr. David Garcia", specialty: "Neurologist", dept: "Neurology", phone: "(555) 666-7777", email: "garcia@medcore.com", patients: 31, rating: 4.8, status: "Available", initials: "DG" },
+  { name: "Dr. Sangamithra G", specialty: "MBBS, M.S, MCh., DrNB (Plastic Surgery)", dept: "Plastic Surgery", phone: "", email: "", patients: 0, rating: 0, status: "Available", initials: "SG" },
+  { name: "Dr. V.S. Jayalakshmi", specialty: "MD., DGO.", dept: "Obstetrics & Gynaecology", phone: "", email: "", patients: 0, rating: 0, status: "Available", initials: "VJ" },
+  { name: "Dr. Kousik", specialty: "MS., ENT.", dept: "ENT", phone: "", email: "", patients: 0, rating: 0, status: "Available", initials: "DK" },
+  { name: "Dr. Jayakumar", specialty: "MBBS.", dept: "General Medicine", phone: "", email: "", patients: 0, rating: 0, status: "Available", initials: "DJ" },
 ];
 
 const statusColor = (status: string) => {
