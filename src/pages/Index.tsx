@@ -3,7 +3,7 @@ import { StatsCard } from "@/components/StatsCard";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Users, CalendarDays, Stethoscope, DollarSign, ArrowRight } from "lucide-react";
+import { Users, CalendarDays, Stethoscope, IndianRupee, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Link } from "react-router-dom";
 
