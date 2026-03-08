@@ -7,6 +7,11 @@ import {
   FileText,
   Settings,
   Activity,
+  ClipboardPlus,
+  Hotel,
+  Pill,
+  Receipt,
+  FileOutput,
 } from "lucide-react";
 import { NavLink } from "@/components/NavLink";
 import { useLocation } from "react-router-dom";
