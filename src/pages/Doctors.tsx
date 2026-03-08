@@ -166,7 +166,10 @@ const Doctors = () => {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {doctors.map((doctor, idx) => (
+          {doctors.filter((d) => {
+            const q = search.toLowerCase();
+            return d.name.toLowerCase().includes(q) || d.specialty.toLowerCase().includes(q) || d.dept.toLowerCase().includes(q);
+          }).map((doctor, idx) => (
             <Card key={`${doctor.name}-${idx}`} className="border-none shadow-sm hover:shadow-md transition-shadow">
               <CardContent className="p-5">
                 <div className="flex items-start justify-between mb-4">
