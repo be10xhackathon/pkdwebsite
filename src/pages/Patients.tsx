@@ -35,13 +35,19 @@ const statusColor = (status: string) => {
 };
 
 const Patients = () => {
+  const [search, setSearch] = useState("");
+  const filtered = patients.filter((p) => {
+    const q = search.toLowerCase();
+    return p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q) || p.dept.toLowerCase().includes(q) || p.status.toLowerCase().includes(q);
+  });
+
   return (
     <DashboardLayout title="Patients" subtitle="Manage patient records">
       <div className="space-y-4">
         <div className="flex flex-col sm:flex-row gap-3 justify-between">
           <div className="relative">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input placeholder="Search patients..." className="pl-9 w-full sm:w-72 bg-card border-border" />
+            <Input placeholder="Search patients..." className="pl-9 w-full sm:w-72 bg-card border-border" value={search} onChange={(e) => setSearch(e.target.value)} />
           </div>
           <div className="flex gap-2">
             <Button variant="outline" size="sm">
