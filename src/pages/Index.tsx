@@ -41,7 +41,7 @@ const statusColor = (status: string) => {
 
 const Index = () => {
   return (
-    <DashboardLayout title="Dashboard" subtitle="Welcome back, Dr. Richards">
+    <DashboardLayout title="Dashboard" subtitle="Welcome back, Leela Maria">
       <div className="space-y-6">
         {/* Stats */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
