@@ -11,6 +11,11 @@ import Doctors from "./pages/Doctors";
 import Departments from "./pages/Departments";
 import Reports from "./pages/Reports";
 import Settings from "./pages/Settings";
+import OPD from "./pages/OPD";
+import IPD from "./pages/IPD";
+import Pharma from "./pages/Pharma";
+import Billing from "./pages/Billing";
+import Discharge from "./pages/Discharge";
 import NotFound from "./pages/NotFound";
 
 const queryClient = new QueryClient();
@@ -27,6 +32,11 @@ const App = () => (
           <Route path="/appointments" element={<Appointments />} />
           <Route path="/doctors" element={<Doctors />} />
           <Route path="/departments" element={<Departments />} />
+          <Route path="/opd" element={<OPD />} />
+          <Route path="/ipd" element={<IPD />} />
+          <Route path="/pharma" element={<Pharma />} />
+          <Route path="/billing" element={<Billing />} />
+          <Route path="/discharge" element={<Discharge />} />
           <Route path="/reports" element={<Reports />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="*" element={<NotFound />} />
