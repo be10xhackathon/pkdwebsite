@@ -74,6 +74,7 @@ const getInitials = (name: string) => {
 
 const Doctors = () => {
   const [doctors, setDoctors] = useState<Doctor[]>(initialDoctors);
+  const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState({ name: "", specialty: "", dept: "", phone: "", email: "" });
 
@@ -108,7 +109,7 @@ const Doctors = () => {
         <div className="flex flex-col sm:flex-row gap-3 justify-between">
           <div className="relative">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input placeholder="Search doctors..." className="pl-9 w-full sm:w-72 bg-card border-border" />
+            <Input placeholder="Search doctors..." className="pl-9 w-full sm:w-72 bg-card border-border" value={search} onChange={(e) => setSearch(e.target.value)} />
           </div>
 
           <Dialog open={open} onOpenChange={setOpen}>
@@ -165,7 +166,10 @@ const Doctors = () => {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {doctors.map((doctor, idx) => (
+          {doctors.filter((d) => {
+            const q = search.toLowerCase();
+            return d.name.toLowerCase().includes(q) || d.specialty.toLowerCase().includes(q) || d.dept.toLowerCase().includes(q);
+          }).map((doctor, idx) => (
             <Card key={`${doctor.name}-${idx}`} className="border-none shadow-sm hover:shadow-md transition-shadow">
               <CardContent className="p-5">
                 <div className="flex items-start justify-between mb-4">

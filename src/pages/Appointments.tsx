@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -26,13 +27,19 @@ const statusColor = (status: string) => {
 };
 
 const Appointments = () => {
+  const [search, setSearch] = useState("");
+  const filtered = appointments.filter((a) => {
+    const q = search.toLowerCase();
+    return a.patient.toLowerCase().includes(q) || a.doctor.toLowerCase().includes(q) || a.dept.toLowerCase().includes(q) || a.type.toLowerCase().includes(q) || a.status.toLowerCase().includes(q);
+  });
+
   return (
     <DashboardLayout title="Appointments" subtitle="Today's schedule — March 7, 2026">
       <div className="space-y-4">
         <div className="flex flex-col sm:flex-row gap-3 justify-between">
           <div className="relative">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input placeholder="Search appointments..." className="pl-9 w-full sm:w-72 bg-card border-border" />
+            <Input placeholder="Search appointments..." className="pl-9 w-full sm:w-72 bg-card border-border" value={search} onChange={(e) => setSearch(e.target.value)} />
           </div>
           <Button size="sm">
             <Plus className="mr-2 h-4 w-4" /> New Appointment
@@ -40,7 +47,7 @@ const Appointments = () => {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {appointments.map((apt) => (
+          {filtered.map((apt) => (
             <Card key={apt.id} className="border-none shadow-sm hover:shadow-md transition-shadow cursor-pointer">
               <CardContent className="p-5">
                 <div className="flex justify-between items-start mb-3">
