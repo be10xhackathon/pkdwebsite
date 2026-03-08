@@ -60,7 +60,7 @@ const Reports = () => (
       </Card>
 
       <Card className="border-none shadow-sm lg:col-span-2">
-        <CardHeader><CardTitle className="text-base">Monthly Revenue ($K)</CardTitle></CardHeader>
+        <CardHeader><CardTitle className="text-base">Monthly Revenue (₹K)</CardTitle></CardHeader>
         <CardContent>
           <ResponsiveContainer width="100%" height={250}>
             <BarChart data={monthlyData}>

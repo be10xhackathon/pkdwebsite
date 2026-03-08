@@ -3,7 +3,7 @@ import { StatsCard } from "@/components/StatsCard";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Users, CalendarDays, Stethoscope, DollarSign, ArrowRight } from "lucide-react";
+import { Users, CalendarDays, Stethoscope, IndianRupee, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Link } from "react-router-dom";
 
@@ -11,7 +11,7 @@ const stats = [
   { title: "Total Patients", value: "2,847", change: "+12% from last month", changeType: "positive" as const, icon: Users, iconBg: "bg-primary/10 text-primary" },
   { title: "Appointments Today", value: "48", change: "6 pending confirmation", changeType: "neutral" as const, icon: CalendarDays, iconBg: "bg-info/10 text-info" },
   { title: "Active Doctors", value: "124", change: "+3 new this month", changeType: "positive" as const, icon: Stethoscope, iconBg: "bg-success/10 text-success" },
-  { title: "Revenue (MTD)", value: "$284K", change: "+8.2% from last month", changeType: "positive" as const, icon: DollarSign, iconBg: "bg-warning/10 text-warning" },
+  { title: "Revenue (MTD)", value: "₹284K", change: "+8.2% from last month", changeType: "positive" as const, icon: IndianRupee, iconBg: "bg-warning/10 text-warning" },
 ];
 
 const recentPatients = [
