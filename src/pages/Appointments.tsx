@@ -47,7 +47,7 @@ const Appointments = () => {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {appointments.map((apt) => (
+          {filtered.map((apt) => (
             <Card key={apt.id} className="border-none shadow-sm hover:shadow-md transition-shadow cursor-pointer">
               <CardContent className="p-5">
                 <div className="flex justify-between items-start mb-3">

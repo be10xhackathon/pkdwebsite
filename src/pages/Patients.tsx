@@ -75,7 +75,7 @@ const Patients = () => {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {patients.map((patient) => (
+                {filtered.map((patient) => (
                   <TableRow key={patient.id} className="hover:bg-muted/30 cursor-pointer">
                     <TableCell>
                       <div className="flex items-center gap-3">

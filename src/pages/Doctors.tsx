@@ -108,7 +108,7 @@ const Doctors = () => {
         <div className="flex flex-col sm:flex-row gap-3 justify-between">
           <div className="relative">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input placeholder="Search doctors..." className="pl-9 w-full sm:w-72 bg-card border-border" />
+            <Input placeholder="Search doctors..." className="pl-9 w-full sm:w-72 bg-card border-border" value={search} onChange={(e) => setSearch(e.target.value)} />
           </div>
 
           <Dialog open={open} onOpenChange={setOpen}>
