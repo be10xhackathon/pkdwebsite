@@ -74,7 +74,7 @@ const getInitials = (name: string) => {
 
 const Doctors = () => {
   const [doctors, setDoctors] = useState<Doctor[]>(initialDoctors);
-  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
   const [form, setForm] = useState({ name: "", specialty: "", dept: "", phone: "", email: "" });
 
   const handleAdd = () => {
