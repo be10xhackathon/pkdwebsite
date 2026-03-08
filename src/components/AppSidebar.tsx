@@ -35,6 +35,11 @@ const mainItems = [
   { title: "Appointments", url: "/appointments", icon: CalendarDays },
   { title: "Doctors", url: "/doctors", icon: Stethoscope },
   { title: "Departments", url: "/departments", icon: BedDouble },
+  { title: "OPD", url: "/opd", icon: ClipboardPlus },
+  { title: "IPD", url: "/ipd", icon: Hotel },
+  { title: "Pharma", url: "/pharma", icon: Pill },
+  { title: "Billing", url: "/billing", icon: Receipt },
+  { title: "Discharge", url: "/discharge", icon: FileOutput },
 ];
 
 const secondaryItems = [
