@@ -9,7 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter, DialogClose } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { Search, Plus, BedDouble, AlertTriangle, UserCheck, Users } from "lucide-react";
+import { Search, Plus, BedDouble, AlertTriangle, UserCheck, Users, Pencil } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "@/hooks/use-toast";
@@ -61,9 +61,16 @@ const fetchAdmissions = async (): Promise<IPDAdmission[]> => {
   return data as IPDAdmission[];
 };
 
+const emptyForm = {
+  patient_name: "", age: "", gender: "Male", contact: "", ward: "General",
+  bed_number: "", diagnosis: "", treating_doctor: "", department: "General Medicine",
+  expected_discharge: "", status: "Admitted", notes: "",
+};
+
 const IPD = () => {
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const queryClient = useQueryClient();
 
   const { data: admissions = [], isLoading } = useQuery({
@@ -79,25 +86,61 @@ const IPD = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["ipd_admissions"] });
       toast({ title: "Patient admitted", description: "New IPD admission recorded." });
-      setOpen(false);
+      closeDialog();
     },
     onError: (err: any) => {
       toast({ title: "Error", description: err.message, variant: "destructive" });
     },
   });
 
-  const [form, setForm] = useState({
-    patient_name: "", age: "", gender: "Male", contact: "", ward: "General",
-    bed_number: "", diagnosis: "", treating_doctor: "", department: "General Medicine",
-    expected_discharge: "", status: "Admitted", notes: "",
+  const updateMutation = useMutation({
+    mutationFn: async ({ id, ...data }: { id: string } & Partial<Omit<IPDAdmission, "id" | "admission_date">>) => {
+      const { error } = await supabase.from("ipd_admissions").update(data as any).eq("id", id);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["ipd_admissions"] });
+      toast({ title: "Patient updated", description: "IPD record updated successfully." });
+      closeDialog();
+    },
+    onError: (err: any) => {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    },
   });
 
-  const handleAdd = () => {
+  const [form, setForm] = useState(emptyForm);
+
+  const closeDialog = () => {
+    setOpen(false);
+    setEditingId(null);
+    setForm(emptyForm);
+  };
+
+  const openEdit = (a: IPDAdmission) => {
+    setEditingId(a.id);
+    setForm({
+      patient_name: a.patient_name,
+      age: String(a.age),
+      gender: a.gender,
+      contact: a.contact || "",
+      ward: a.ward,
+      bed_number: a.bed_number || "",
+      diagnosis: a.diagnosis || "",
+      treating_doctor: a.treating_doctor,
+      department: a.department,
+      expected_discharge: a.expected_discharge || "",
+      status: a.status,
+      notes: a.notes || "",
+    });
+    setOpen(true);
+  };
+
+  const handleSubmit = () => {
     if (!form.patient_name || !form.treating_doctor || !form.age) {
       toast({ title: "Missing fields", description: "Name, age & doctor are required.", variant: "destructive" });
       return;
     }
-    addMutation.mutate({
+    const payload = {
       patient_name: form.patient_name,
       age: parseInt(form.age),
       gender: form.gender,
@@ -110,7 +153,12 @@ const IPD = () => {
       expected_discharge: form.expected_discharge || null,
       status: form.status,
       notes: form.notes || null,
-    });
+    };
+    if (editingId) {
+      updateMutation.mutate({ id: editingId, ...payload });
+    } else {
+      addMutation.mutate(payload);
+    }
   };
 
   const filtered = admissions.filter((a) => {
@@ -165,12 +213,12 @@ const IPD = () => {
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <Input placeholder="Search patients, ward, doctor..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" />
         </div>
-        <Dialog open={open} onOpenChange={setOpen}>
+        <Dialog open={open} onOpenChange={(v) => { if (!v) closeDialog(); else { setEditingId(null); setForm(emptyForm); setOpen(true); } }}>
           <DialogTrigger asChild>
             <Button><Plus className="h-4 w-4 mr-1" /> Admit Patient</Button>
           </DialogTrigger>
           <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
-            <DialogHeader><DialogTitle>New IPD Admission</DialogTitle></DialogHeader>
+            <DialogHeader><DialogTitle>{editingId ? "Edit IPD Patient" : "New IPD Admission"}</DialogTitle></DialogHeader>
             <div className="grid grid-cols-2 gap-3">
               <div className="col-span-2"><Label>Patient Name *</Label><Input value={form.patient_name} onChange={(e) => setForm({ ...form, patient_name: e.target.value })} /></div>
               <div><Label>Age *</Label><Input type="number" value={form.age} onChange={(e) => setForm({ ...form, age: e.target.value })} /></div>
@@ -211,7 +259,9 @@ const IPD = () => {
             </div>
             <DialogFooter>
               <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
-              <Button onClick={handleAdd} disabled={addMutation.isPending}>{addMutation.isPending ? "Saving..." : "Admit Patient"}</Button>
+              <Button onClick={handleSubmit} disabled={addMutation.isPending || updateMutation.isPending}>
+                {(addMutation.isPending || updateMutation.isPending) ? "Saving..." : editingId ? "Update Patient" : "Admit Patient"}
+              </Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
@@ -235,6 +285,7 @@ const IPD = () => {
                   <TableHead>Doctor</TableHead>
                   <TableHead>Admitted</TableHead>
                   <TableHead>Status</TableHead>
+                  <TableHead className="w-10"></TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -250,6 +301,9 @@ const IPD = () => {
                     <TableCell>{a.treating_doctor}</TableCell>
                     <TableCell>{format(new Date(a.admission_date), "dd MMM yyyy")}</TableCell>
                     <TableCell><Badge className={statusColor(a.status)}>{a.status}</Badge></TableCell>
+                    <TableCell>
+                      <Button variant="ghost" size="icon" onClick={() => openEdit(a)}><Pencil className="h-4 w-4" /></Button>
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
