@@ -296,6 +296,7 @@ const IPD = () => {
               <TableBody>
                 {filtered.map((a) => (
                   <TableRow key={a.id}>
+                    <TableCell className="font-mono text-xs text-muted-foreground">{a.patient_id || "—"}</TableCell>
                     <TableCell className="font-medium">{a.patient_name}</TableCell>
                     <TableCell>{a.age} / {a.gender.charAt(0)}</TableCell>
                     <TableCell>
