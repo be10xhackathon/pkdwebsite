@@ -286,6 +286,7 @@ const IPD = () => {
                   <TableHead>Admitted</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead className="w-10"></TableHead>
+                </TableRow>
               </TableHeader>
               <TableBody>
                 {filtered.map((a) => (
