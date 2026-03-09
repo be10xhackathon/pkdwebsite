@@ -143,6 +143,7 @@ const IPD = () => {
       return;
     }
     const payload = {
+      patient_id: form.patient_id,
       patient_name: form.patient_name,
       age: parseInt(form.age),
       gender: form.gender,
