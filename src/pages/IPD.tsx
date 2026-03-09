@@ -259,7 +259,9 @@ const IPD = () => {
             </div>
             <DialogFooter>
               <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
-              <Button onClick={handleAdd} disabled={addMutation.isPending}>{addMutation.isPending ? "Saving..." : "Admit Patient"}</Button>
+              <Button onClick={handleSubmit} disabled={addMutation.isPending || updateMutation.isPending}>
+                {(addMutation.isPending || updateMutation.isPending) ? "Saving..." : editingId ? "Update Patient" : "Admit Patient"}
+              </Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
