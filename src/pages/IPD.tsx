@@ -18,6 +18,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 
 interface IPDAdmission {
   id: string;
+  patient_id: string;
   patient_name: string;
   age: number;
   gender: string;
@@ -58,11 +59,11 @@ const fetchAdmissions = async (): Promise<IPDAdmission[]> => {
     .select("*")
     .order("admission_date", { ascending: false });
   if (error) throw error;
-  return data as IPDAdmission[];
+  return data as unknown as IPDAdmission[];
 };
 
 const emptyForm = {
-  patient_name: "", age: "", gender: "Male", contact: "", ward: "General",
+  patient_id: "", patient_name: "", age: "", gender: "Male", contact: "", ward: "General",
   bed_number: "", diagnosis: "", treating_doctor: "", department: "General Medicine",
   expected_discharge: "", status: "Admitted", notes: "",
 };
@@ -119,6 +120,7 @@ const IPD = () => {
   const openEdit = (a: IPDAdmission) => {
     setEditingId(a.id);
     setForm({
+      patient_id: a.patient_id,
       patient_name: a.patient_name,
       age: String(a.age),
       gender: a.gender,
@@ -141,6 +143,7 @@ const IPD = () => {
       return;
     }
     const payload = {
+      patient_id: form.patient_id,
       patient_name: form.patient_name,
       age: parseInt(form.age),
       gender: form.gender,
@@ -220,6 +223,7 @@ const IPD = () => {
           <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
             <DialogHeader><DialogTitle>{editingId ? "Edit IPD Patient" : "New IPD Admission"}</DialogTitle></DialogHeader>
             <div className="grid grid-cols-2 gap-3">
+              <div><Label>Patient ID</Label><Input value={form.patient_id} onChange={(e) => setForm({ ...form, patient_id: e.target.value })} placeholder="e.g. P-001" /></div>
               <div className="col-span-2"><Label>Patient Name *</Label><Input value={form.patient_name} onChange={(e) => setForm({ ...form, patient_name: e.target.value })} /></div>
               <div><Label>Age *</Label><Input type="number" value={form.age} onChange={(e) => setForm({ ...form, age: e.target.value })} /></div>
               <div><Label>Gender</Label>
@@ -278,6 +282,7 @@ const IPD = () => {
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead>Patient ID</TableHead>
                   <TableHead>Patient</TableHead>
                   <TableHead>Age/Gender</TableHead>
                   <TableHead>Ward / Bed</TableHead>
@@ -291,6 +296,7 @@ const IPD = () => {
               <TableBody>
                 {filtered.map((a) => (
                   <TableRow key={a.id}>
+                    <TableCell className="font-mono text-xs text-muted-foreground">{a.patient_id || "—"}</TableCell>
                     <TableCell className="font-medium">{a.patient_name}</TableCell>
                     <TableCell>{a.age} / {a.gender.charAt(0)}</TableCell>
                     <TableCell>
