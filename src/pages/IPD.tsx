@@ -160,7 +160,6 @@ const IPD = () => {
       addMutation.mutate(payload);
     }
   };
-  };
 
   const filtered = admissions.filter((a) => {
     const q = search.toLowerCase();
