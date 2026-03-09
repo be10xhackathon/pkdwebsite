@@ -86,25 +86,61 @@ const IPD = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["ipd_admissions"] });
       toast({ title: "Patient admitted", description: "New IPD admission recorded." });
-      setOpen(false);
+      closeDialog();
     },
     onError: (err: any) => {
       toast({ title: "Error", description: err.message, variant: "destructive" });
     },
   });
 
-  const [form, setForm] = useState({
-    patient_name: "", age: "", gender: "Male", contact: "", ward: "General",
-    bed_number: "", diagnosis: "", treating_doctor: "", department: "General Medicine",
-    expected_discharge: "", status: "Admitted", notes: "",
+  const updateMutation = useMutation({
+    mutationFn: async ({ id, ...data }: { id: string } & Partial<Omit<IPDAdmission, "id" | "admission_date">>) => {
+      const { error } = await supabase.from("ipd_admissions").update(data as any).eq("id", id);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["ipd_admissions"] });
+      toast({ title: "Patient updated", description: "IPD record updated successfully." });
+      closeDialog();
+    },
+    onError: (err: any) => {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    },
   });
 
-  const handleAdd = () => {
+  const [form, setForm] = useState(emptyForm);
+
+  const closeDialog = () => {
+    setOpen(false);
+    setEditingId(null);
+    setForm(emptyForm);
+  };
+
+  const openEdit = (a: IPDAdmission) => {
+    setEditingId(a.id);
+    setForm({
+      patient_name: a.patient_name,
+      age: String(a.age),
+      gender: a.gender,
+      contact: a.contact || "",
+      ward: a.ward,
+      bed_number: a.bed_number || "",
+      diagnosis: a.diagnosis || "",
+      treating_doctor: a.treating_doctor,
+      department: a.department,
+      expected_discharge: a.expected_discharge || "",
+      status: a.status,
+      notes: a.notes || "",
+    });
+    setOpen(true);
+  };
+
+  const handleSubmit = () => {
     if (!form.patient_name || !form.treating_doctor || !form.age) {
       toast({ title: "Missing fields", description: "Name, age & doctor are required.", variant: "destructive" });
       return;
     }
-    addMutation.mutate({
+    const payload = {
       patient_name: form.patient_name,
       age: parseInt(form.age),
       gender: form.gender,
@@ -117,7 +153,13 @@ const IPD = () => {
       expected_discharge: form.expected_discharge || null,
       status: form.status,
       notes: form.notes || null,
-    });
+    };
+    if (editingId) {
+      updateMutation.mutate({ id: editingId, ...payload });
+    } else {
+      addMutation.mutate(payload);
+    }
+  };
   };
 
   const filtered = admissions.filter((a) => {
