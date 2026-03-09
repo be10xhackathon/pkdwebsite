@@ -27,6 +27,7 @@ export type Database = {
           gender: string
           id: string
           notes: string | null
+          patient_id: string
           patient_name: string
           status: string
           treating_doctor: string
@@ -45,6 +46,7 @@ export type Database = {
           gender?: string
           id?: string
           notes?: string | null
+          patient_id?: string
           patient_name: string
           status?: string
           treating_doctor: string
@@ -63,6 +65,7 @@ export type Database = {
           gender?: string
           id?: string
           notes?: string | null
+          patient_id?: string
           patient_name?: string
           status?: string
           treating_doctor?: string
