@@ -59,7 +59,7 @@ const fetchAdmissions = async (): Promise<IPDAdmission[]> => {
     .select("*")
     .order("admission_date", { ascending: false });
   if (error) throw error;
-  return data as IPDAdmission[];
+  return data as unknown as IPDAdmission[];
 };
 
 const emptyForm = {
