@@ -14,6 +14,51 @@ export type Database = {
   }
   public: {
     Tables: {
+      doctors: {
+        Row: {
+          created_at: string
+          dept: string
+          email: string | null
+          id: string
+          initials: string
+          name: string
+          patients: number
+          phone: string | null
+          rating: number
+          specialty: string
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          created_at?: string
+          dept: string
+          email?: string | null
+          id?: string
+          initials?: string
+          name: string
+          patients?: number
+          phone?: string | null
+          rating?: number
+          specialty: string
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          dept?: string
+          email?: string | null
+          id?: string
+          initials?: string
+          name?: string
+          patients?: number
+          phone?: string | null
+          rating?: number
+          specialty?: string
+          status?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       ipd_admissions: {
         Row: {
           admission_date: string
