@@ -282,6 +282,7 @@ const IPD = () => {
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead>Patient ID</TableHead>
                   <TableHead>Patient</TableHead>
                   <TableHead>Age/Gender</TableHead>
                   <TableHead>Ward / Bed</TableHead>
