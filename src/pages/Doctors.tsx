@@ -7,25 +7,19 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-  DialogFooter,
-  DialogClose,
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter, DialogClose,
 } from "@/components/ui/dialog";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { Search, Plus, Mail, Phone, Star } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
+import { supabase } from "@/integrations/supabase/client";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Skeleton } from "@/components/ui/skeleton";
 
 interface Doctor {
+  id: string;
   name: string;
   specialty: string;
   dept: string;
@@ -37,24 +31,9 @@ interface Doctor {
   initials: string;
 }
 
-const initialDoctors: Doctor[] = [
-  { name: "Dr. Sangamithra G", specialty: "MBBS, M.S, MCh., DrNB (Plastic Surgery)", dept: "Plastic Surgery", phone: "", email: "", patients: 0, rating: 0, status: "Available", initials: "SG" },
-  { name: "Dr. V.S. Jayalakshmi", specialty: "MD., DGO.", dept: "Obstetrics & Gynaecology", phone: "", email: "", patients: 0, rating: 0, status: "Available", initials: "VJ" },
-  { name: "Dr. Kousik", specialty: "MS., ENT.", dept: "ENT", phone: "", email: "", patients: 0, rating: 0, status: "Available", initials: "DK" },
-  { name: "Dr. Jayakumar", specialty: "MBBS.", dept: "General Medicine", phone: "", email: "", patients: 0, rating: 0, status: "Available", initials: "DJ" },
-];
-
 const departments = [
-  "General Medicine",
-  "Plastic Surgery",
-  "Obstetrics & Gynaecology",
-  "ENT",
-  "Cardiology",
-  "Orthopedics",
-  "Neurology",
-  "Pediatrics",
-  "Oncology",
-  "Dermatology",
+  "General Medicine", "Plastic Surgery", "Obstetrics & Gynaecology", "ENT",
+  "Cardiology", "Orthopedics", "Neurology", "Pediatrics", "Oncology", "Dermatology",
 ];
 
 const statusColor = (status: string) => {
@@ -72,11 +51,38 @@ const getInitials = (name: string) => {
   return parts[0].substring(0, 2).toUpperCase();
 };
 
+const fetchDoctors = async (): Promise<Doctor[]> => {
+  const { data, error } = await supabase.from("doctors").select("*").order("name");
+  if (error) throw error;
+  return data as unknown as Doctor[];
+};
+
 const Doctors = () => {
-  const [doctors, setDoctors] = useState<Doctor[]>(initialDoctors);
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState({ name: "", specialty: "", dept: "", phone: "", email: "" });
+  const queryClient = useQueryClient();
+
+  const { data: doctors = [], isLoading } = useQuery({
+    queryKey: ["doctors"],
+    queryFn: fetchDoctors,
+  });
+
+  const addMutation = useMutation({
+    mutationFn: async (doc: Omit<Doctor, "id">) => {
+      const { error } = await supabase.from("doctors").insert([doc] as any);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["doctors"] });
+      toast({ title: "Doctor added", description: "Doctor has been added successfully." });
+      setOpen(false);
+      setForm({ name: "", specialty: "", dept: "", phone: "", email: "" });
+    },
+    onError: (err: any) => {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    },
+  });
 
   const handleAdd = () => {
     const trimmedName = form.name.trim();
@@ -86,7 +92,7 @@ const Doctors = () => {
       return;
     }
     const fullName = trimmedName.startsWith("Dr.") ? trimmedName : `Dr. ${trimmedName}`;
-    const newDoctor: Doctor = {
+    addMutation.mutate({
       name: fullName,
       specialty: trimmedSpecialty,
       dept: form.dept,
@@ -96,12 +102,13 @@ const Doctors = () => {
       rating: 0,
       status: "Available",
       initials: getInitials(fullName),
-    };
-    setDoctors((prev) => [...prev, newDoctor]);
-    setForm({ name: "", specialty: "", dept: "", phone: "", email: "" });
-    setOpen(false);
-    toast({ title: "Doctor added", description: `${fullName} has been added successfully.` });
+    });
   };
+
+  const filtered = doctors.filter((d) => {
+    const q = search.toLowerCase();
+    return d.name.toLowerCase().includes(q) || d.specialty.toLowerCase().includes(q) || d.dept.toLowerCase().includes(q);
+  });
 
   return (
     <DashboardLayout title="Doctors" subtitle="Medical staff directory">
@@ -111,17 +118,12 @@ const Doctors = () => {
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input placeholder="Search doctors..." className="pl-9 w-full sm:w-72 bg-card border-border" value={search} onChange={(e) => setSearch(e.target.value)} />
           </div>
-
           <Dialog open={open} onOpenChange={setOpen}>
             <DialogTrigger asChild>
-              <Button size="sm">
-                <Plus className="mr-2 h-4 w-4" /> Add Doctor
-              </Button>
+              <Button size="sm"><Plus className="mr-2 h-4 w-4" /> Add Doctor</Button>
             </DialogTrigger>
             <DialogContent className="sm:max-w-md">
-              <DialogHeader>
-                <DialogTitle>Add New Doctor</DialogTitle>
-              </DialogHeader>
+              <DialogHeader><DialogTitle>Add New Doctor</DialogTitle></DialogHeader>
               <div className="space-y-4 py-2">
                 <div className="space-y-1.5">
                   <Label htmlFor="doc-name">Name <span className="text-destructive">*</span></Label>
@@ -134,14 +136,8 @@ const Doctors = () => {
                 <div className="space-y-1.5">
                   <Label>Department <span className="text-destructive">*</span></Label>
                   <Select value={form.dept} onValueChange={(v) => setForm({ ...form, dept: v })}>
-                    <SelectTrigger>
-                      <SelectValue placeholder="Select department" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {departments.map((d) => (
-                        <SelectItem key={d} value={d}>{d}</SelectItem>
-                      ))}
-                    </SelectContent>
+                    <SelectTrigger><SelectValue placeholder="Select department" /></SelectTrigger>
+                    <SelectContent>{departments.map((d) => <SelectItem key={d} value={d}>{d}</SelectItem>)}</SelectContent>
                   </Select>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
@@ -156,57 +152,50 @@ const Doctors = () => {
                 </div>
               </div>
               <DialogFooter className="gap-2">
-                <DialogClose asChild>
-                  <Button variant="outline">Cancel</Button>
-                </DialogClose>
-                <Button onClick={handleAdd}>Add Doctor</Button>
+                <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
+                <Button onClick={handleAdd} disabled={addMutation.isPending}>{addMutation.isPending ? "Saving..." : "Add Doctor"}</Button>
               </DialogFooter>
             </DialogContent>
           </Dialog>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {doctors.filter((d) => {
-            const q = search.toLowerCase();
-            return d.name.toLowerCase().includes(q) || d.specialty.toLowerCase().includes(q) || d.dept.toLowerCase().includes(q);
-          }).map((doctor, idx) => (
-            <Card key={`${doctor.name}-${idx}`} className="border-none shadow-sm hover:shadow-md transition-shadow">
-              <CardContent className="p-5">
-                <div className="flex items-start justify-between mb-4">
-                  <div className="flex items-center gap-3">
-                    <Avatar className="h-12 w-12">
-                      <AvatarFallback className="bg-primary/10 text-primary font-semibold">
-                        {doctor.initials}
-                      </AvatarFallback>
-                    </Avatar>
-                    <div>
-                      <p className="font-semibold text-sm">{doctor.name}</p>
-                      <p className="text-xs text-muted-foreground">{doctor.specialty}</p>
+        {isLoading ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {[...Array(4)].map((_, i) => <Skeleton key={i} className="h-48 w-full rounded-lg" />)}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {filtered.map((doctor) => (
+              <Card key={doctor.id} className="border-none shadow-sm hover:shadow-md transition-shadow">
+                <CardContent className="p-5">
+                  <div className="flex items-start justify-between mb-4">
+                    <div className="flex items-center gap-3">
+                      <Avatar className="h-12 w-12">
+                        <AvatarFallback className="bg-primary/10 text-primary font-semibold">{doctor.initials}</AvatarFallback>
+                      </Avatar>
+                      <div>
+                        <p className="font-semibold text-sm">{doctor.name}</p>
+                        <p className="text-xs text-muted-foreground">{doctor.specialty}</p>
+                      </div>
+                    </div>
+                    <Badge variant="outline" className={`text-xs ${statusColor(doctor.status)}`}>{doctor.status}</Badge>
+                  </div>
+                  <div className="space-y-2 text-sm text-muted-foreground">
+                    <div className="flex items-center gap-2"><Phone className="h-3.5 w-3.5" /> {doctor.phone || "—"}</div>
+                    <div className="flex items-center gap-2"><Mail className="h-3.5 w-3.5" /> {doctor.email || "—"}</div>
+                  </div>
+                  <div className="flex items-center justify-between mt-4 pt-3 border-t">
+                    <span className="text-xs text-muted-foreground">{doctor.patients} patients</span>
+                    <div className="flex items-center gap-1">
+                      <Star className="h-3.5 w-3.5 fill-warning text-warning" />
+                      <span className="text-xs font-medium">{doctor.rating}</span>
                     </div>
                   </div>
-                  <Badge variant="outline" className={`text-xs ${statusColor(doctor.status)}`}>
-                    {doctor.status}
-                  </Badge>
-                </div>
-                <div className="space-y-2 text-sm text-muted-foreground">
-                  <div className="flex items-center gap-2">
-                    <Phone className="h-3.5 w-3.5" /> {doctor.phone || "—"}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Mail className="h-3.5 w-3.5" /> {doctor.email || "—"}
-                  </div>
-                </div>
-                <div className="flex items-center justify-between mt-4 pt-3 border-t">
-                  <span className="text-xs text-muted-foreground">{doctor.patients} patients</span>
-                  <div className="flex items-center gap-1">
-                    <Star className="h-3.5 w-3.5 fill-warning text-warning" />
-                    <span className="text-xs font-medium">{doctor.rating}</span>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-          ))}
-        </div>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        )}
       </div>
     </DashboardLayout>
   );
