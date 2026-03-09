@@ -120,6 +120,7 @@ const IPD = () => {
   const openEdit = (a: IPDAdmission) => {
     setEditingId(a.id);
     setForm({
+      patient_id: a.patient_id,
       patient_name: a.patient_name,
       age: String(a.age),
       gender: a.gender,
