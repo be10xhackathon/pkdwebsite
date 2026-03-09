@@ -300,8 +300,9 @@ const IPD = () => {
                     <TableCell>{a.treating_doctor}</TableCell>
                     <TableCell>{format(new Date(a.admission_date), "dd MMM yyyy")}</TableCell>
                     <TableCell><Badge className={statusColor(a.status)}>{a.status}</Badge></TableCell>
-                  </TableRow>
-                ))}
+                    <TableCell>
+                      <Button variant="ghost" size="icon" onClick={() => openEdit(a)}><Pencil className="h-4 w-4" /></Button>
+                    </TableCell>
               </TableBody>
             </Table>
           )}
