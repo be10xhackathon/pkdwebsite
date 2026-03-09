@@ -303,6 +303,8 @@ const IPD = () => {
                     <TableCell>
                       <Button variant="ghost" size="icon" onClick={() => openEdit(a)}><Pencil className="h-4 w-4" /></Button>
                     </TableCell>
+                  </TableRow>
+                ))}
               </TableBody>
             </Table>
           )}
