@@ -61,9 +61,16 @@ const fetchAdmissions = async (): Promise<IPDAdmission[]> => {
   return data as IPDAdmission[];
 };
 
+const emptyForm = {
+  patient_name: "", age: "", gender: "Male", contact: "", ward: "General",
+  bed_number: "", diagnosis: "", treating_doctor: "", department: "General Medicine",
+  expected_discharge: "", status: "Admitted", notes: "",
+};
+
 const IPD = () => {
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const queryClient = useQueryClient();
 
   const { data: admissions = [], isLoading } = useQuery({
