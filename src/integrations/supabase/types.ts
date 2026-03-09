@@ -14,7 +14,63 @@ export type Database = {
   }
   public: {
     Tables: {
-      [_ in never]: never
+      ipd_admissions: {
+        Row: {
+          admission_date: string
+          age: number
+          bed_number: string | null
+          contact: string | null
+          created_at: string
+          department: string
+          diagnosis: string | null
+          expected_discharge: string | null
+          gender: string
+          id: string
+          notes: string | null
+          patient_name: string
+          status: string
+          treating_doctor: string
+          updated_at: string
+          ward: string
+        }
+        Insert: {
+          admission_date?: string
+          age: number
+          bed_number?: string | null
+          contact?: string | null
+          created_at?: string
+          department?: string
+          diagnosis?: string | null
+          expected_discharge?: string | null
+          gender?: string
+          id?: string
+          notes?: string | null
+          patient_name: string
+          status?: string
+          treating_doctor: string
+          updated_at?: string
+          ward?: string
+        }
+        Update: {
+          admission_date?: string
+          age?: number
+          bed_number?: string | null
+          contact?: string | null
+          created_at?: string
+          department?: string
+          diagnosis?: string | null
+          expected_discharge?: string | null
+          gender?: string
+          id?: string
+          notes?: string | null
+          patient_name?: string
+          status?: string
+          treating_doctor?: string
+          updated_at?: string
+          ward?: string
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never
