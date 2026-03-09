@@ -63,7 +63,7 @@ const fetchAdmissions = async (): Promise<IPDAdmission[]> => {
 };
 
 const emptyForm = {
-  patient_name: "", age: "", gender: "Male", contact: "", ward: "General",
+  patient_id: "", patient_name: "", age: "", gender: "Male", contact: "", ward: "General",
   bed_number: "", diagnosis: "", treating_doctor: "", department: "General Medicine",
   expected_discharge: "", status: "Admitted", notes: "",
 };
