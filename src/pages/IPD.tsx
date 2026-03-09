@@ -18,6 +18,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 
 interface IPDAdmission {
   id: string;
+  patient_id: string;
   patient_name: string;
   age: number;
   gender: string;
