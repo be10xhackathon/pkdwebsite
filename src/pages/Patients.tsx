@@ -1,11 +1,28 @@
-import { useState } from "react";
+import { Dispatch, SetStateAction, useMemo, useState } from "react";
 import { DashboardLayout } from "@/components/DashboardLayout";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Search, Plus, Filter } from "lucide-react";
+import { Label } from "@/components/ui/label";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Search, Plus, Pencil, Trash2 } from "lucide-react";
 import {
   Table,
   TableBody,
@@ -14,16 +31,42 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { toast } from "@/hooks/use-toast";
+import { PATIENTS_STORAGE_KEY, syncIpdOpdWithPatients } from "@/lib/recordSync";
 
-const patients = [
-  { id: "PT-2847", name: "Sarah Johnson", age: 45, gender: "Female", phone: "(555) 123-4567", dept: "Cardiology", status: "Admitted", date: "2026-03-06", initials: "SJ" },
-  { id: "PT-2846", name: "Michael Chen", age: 32, gender: "Male", phone: "(555) 234-5678", dept: "Orthopedics", status: "Outpatient", date: "2026-03-06", initials: "MC" },
-  { id: "PT-2845", name: "Emily Davis", age: 28, gender: "Female", phone: "(555) 345-6789", dept: "Neurology", status: "Discharged", date: "2026-03-05", initials: "ED" },
-  { id: "PT-2844", name: "James Wilson", age: 67, gender: "Male", phone: "(555) 456-7890", dept: "Pediatrics", status: "Admitted", date: "2026-03-05", initials: "JW" },
-  { id: "PT-2843", name: "Maria Garcia", age: 54, gender: "Female", phone: "(555) 567-8901", dept: "Oncology", status: "Outpatient", date: "2026-03-04", initials: "MG" },
-  { id: "PT-2842", name: "Thomas Lee", age: 39, gender: "Male", phone: "(555) 678-9012", dept: "Dermatology", status: "Discharged", date: "2026-03-04", initials: "TL" },
-  { id: "PT-2841", name: "Anna Martinez", age: 51, gender: "Female", phone: "(555) 789-0123", dept: "Cardiology", status: "Admitted", date: "2026-03-03", initials: "AM" },
-  { id: "PT-2840", name: "Robert Brown", age: 73, gender: "Male", phone: "(555) 890-1234", dept: "Pulmonology", status: "Admitted", date: "2026-03-03", initials: "RB" },
+type PatientStatus = "Admitted" | "Outpatient" | "Discharged";
+type PatientGender = "Male" | "Female" | "Other";
+
+interface Patient {
+  id: string;
+  patientId: string;
+  patientCode: string;
+  name: string;
+  age: number;
+  gender: PatientGender;
+  phone: string;
+  department: string;
+  status: PatientStatus;
+  registeredDate: string;
+  initials: string;
+}
+
+const STORAGE_KEY = PATIENTS_STORAGE_KEY;
+const departments = [
+  "Cardiology",
+  "Orthopedics",
+  "Neurology",
+  "Pediatrics",
+  "Oncology",
+  "Dermatology",
+  "Pulmonology",
+  "General Medicine",
+];
+
+const defaultPatients: Patient[] = [
+  { id: "1", patientId: "PID-2847", patientCode: "PT-2847", name: "Sarah Johnson", age: 45, gender: "Female", phone: "(555) 123-4567", department: "Cardiology", status: "Admitted", registeredDate: "2026-03-06", initials: "SJ" },
+  { id: "2", patientId: "PID-2846", patientCode: "PT-2846", name: "Michael Chen", age: 32, gender: "Male", phone: "(555) 234-5678", department: "Orthopedics", status: "Outpatient", registeredDate: "2026-03-06", initials: "MC" },
+  { id: "3", patientId: "PID-2845", patientCode: "PT-2845", name: "Emily Davis", age: 28, gender: "Female", phone: "(555) 345-6789", department: "Neurology", status: "Discharged", registeredDate: "2026-03-05", initials: "ED" },
 ];
 
 const statusColor = (status: string) => {
@@ -35,30 +78,236 @@ const statusColor = (status: string) => {
   }
 };
 
+const getInitials = (name: string) => {
+  const parts = name.trim().split(/\s+/);
+  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+  return parts[0].slice(0, 2).toUpperCase();
+};
+
+const loadPatients = (): Patient[] => {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return defaultPatients;
+    const parsed = JSON.parse(raw) as Array<Partial<Patient>>;
+    if (!Array.isArray(parsed)) return defaultPatients;
+    return parsed.map((p) => ({
+      ...p,
+      id: p.id || crypto.randomUUID(),
+      patientCode: p.patientCode || "PT-0000",
+      patientId: p.patientId || (p.patientCode ? p.patientCode.replace(/^PT-/, "PID-") : "PID-0000"),
+      name: p.name || "",
+      age: Number(p.age || 0),
+      gender: (p.gender as Patient["gender"]) || "Male",
+      phone: p.phone || "",
+      department: p.department || "",
+      status: (p.status as Patient["status"]) || "Outpatient",
+      registeredDate: p.registeredDate || new Date().toISOString().split("T")[0],
+      initials: p.initials || getInitials(p.name || "NA"),
+    }));
+  } catch {
+    return defaultPatients;
+  }
+};
+
+const savePatients = (patients: Patient[]) => {
+  const syncResult = syncIpdOpdWithPatients(patients);
+  if (syncResult.ipdRemoved > 0 || syncResult.opdRemoved > 0) {
+    toast({
+      title: "IPD/OPD sync completed",
+      description: `${syncResult.ipdRemoved} IPD and ${syncResult.opdRemoved} OPD orphan record(s) removed.`,
+    });
+  }
+};
+
+const normalizePhone = (phone: string) => phone.replace(/\D/g, "");
+
 const Patients = () => {
+  const [patients, setPatients] = useState<Patient[]>(loadPatients);
   const [search, setSearch] = useState("");
-  const filtered = patients.filter((p) => {
-    const q = search.toLowerCase();
-    return p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q) || p.dept.toLowerCase().includes(q) || p.status.toLowerCase().includes(q);
+  const [statusFilter, setStatusFilter] = useState<"all" | PatientStatus>("all");
+  const [addOpen, setAddOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [form, setForm] = useState({
+    name: "",
+    age: "",
+    gender: "Male" as PatientGender,
+    phone: "",
+    department: "",
+    status: "Outpatient" as PatientStatus,
+    registeredDate: new Date().toISOString().split("T")[0],
   });
+
+  const nextPatientCode = useMemo(() => {
+    const maxCode = patients.reduce((max, p) => {
+      const numeric = Number.parseInt(p.patientCode.replace("PT-", ""), 10);
+      return Number.isNaN(numeric) ? max : Math.max(max, numeric);
+    }, 2839);
+    return `PT-${maxCode + 1}`;
+  }, [patients]);
+  const nextPatientId = useMemo(() => nextPatientCode.replace(/^PT-/, "PID-"), [nextPatientCode]);
+
+  const filtered = useMemo(() => {
+    const q = search.toLowerCase();
+    return patients.filter((p) => {
+      const matchesSearch =
+        p.name.toLowerCase().includes(q) ||
+        p.patientId.toLowerCase().includes(q) ||
+        p.patientCode.toLowerCase().includes(q) ||
+        p.department.toLowerCase().includes(q) ||
+        p.status.toLowerCase().includes(q);
+      const matchesStatus = statusFilter === "all" || p.status === statusFilter;
+      return matchesSearch && matchesStatus;
+    });
+  }, [patients, search, statusFilter]);
+
+  const resetForm = () => {
+    setForm({
+      name: "",
+      age: "",
+      gender: "Male",
+      phone: "",
+      department: "",
+      status: "Outpatient",
+      registeredDate: new Date().toISOString().split("T")[0],
+    });
+  };
+
+  const validateForm = (currentId?: string) => {
+    if (!form.name.trim() || !form.age || !form.department || !form.registeredDate) {
+      toast({ title: "Missing fields", description: "Please fill all required fields.", variant: "destructive" });
+      return false;
+    }
+    const age = Number.parseInt(form.age, 10);
+    if (Number.isNaN(age) || age <= 0) {
+      toast({ title: "Invalid age", description: "Enter a valid age.", variant: "destructive" });
+      return false;
+    }
+    const phoneKey = normalizePhone(form.phone);
+    if (phoneKey) {
+      const duplicate = patients.some((p) => p.id !== currentId && normalizePhone(p.phone) === phoneKey);
+      if (duplicate) {
+        toast({ title: "Error", description: "Phone no. is already exists.", variant: "destructive" });
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const handleAddPatient = () => {
+    if (!validateForm()) return;
+    const created: Patient = {
+      id: crypto.randomUUID(),
+      patientId: nextPatientId,
+      patientCode: nextPatientCode,
+      name: form.name.trim(),
+      age: Number.parseInt(form.age, 10),
+      gender: form.gender,
+      phone: form.phone.trim(),
+      department: form.department,
+      status: form.status,
+      registeredDate: form.registeredDate,
+      initials: getInitials(form.name),
+    };
+    const next = [created, ...patients];
+    setPatients(next);
+    savePatients(next);
+    setAddOpen(false);
+    resetForm();
+    toast({ title: "Patient added", description: "Patient has been saved." });
+  };
+
+  const openEdit = (patient: Patient) => {
+    setEditingId(patient.id);
+    setForm({
+      name: patient.name,
+      age: String(patient.age),
+      gender: patient.gender,
+      phone: patient.phone,
+      department: patient.department,
+      status: patient.status,
+      registeredDate: patient.registeredDate,
+    });
+    setEditOpen(true);
+  };
+
+  const handleSaveEdit = () => {
+    if (!editingId || !validateForm(editingId)) return;
+    const updated = patients.map((p) =>
+      p.id === editingId
+        ? {
+            ...p,
+            name: form.name.trim(),
+            age: Number.parseInt(form.age, 10),
+            gender: form.gender,
+            phone: form.phone.trim(),
+            department: form.department,
+            status: form.status,
+            registeredDate: form.registeredDate,
+            initials: getInitials(form.name),
+          }
+        : p
+    );
+    setPatients(updated);
+    savePatients(updated);
+    setEditOpen(false);
+    setEditingId(null);
+    toast({ title: "Patient updated", description: "Changes saved successfully." });
+  };
+
+  const handleDelete = (id: string) => {
+    const next = patients.filter((p) => p.id !== id);
+    setPatients(next);
+    savePatients(next);
+    toast({ title: "Patient removed", description: "Patient has been deleted." });
+  };
 
   return (
     <DashboardLayout title="Patients" subtitle="Manage patient records">
       <div className="space-y-4">
         <div className="flex flex-col sm:flex-row gap-3 justify-between">
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input placeholder="Search patients..." className="pl-9 w-full sm:w-72 bg-card border-border" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <div className="flex flex-col sm:flex-row gap-3">
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+              <Input placeholder="Search patients..." className="pl-9 w-full sm:w-72 bg-card border-border" value={search} onChange={(e) => setSearch(e.target.value)} />
+            </div>
+            <Select value={statusFilter} onValueChange={(v: "all" | PatientStatus) => setStatusFilter(v)}>
+              <SelectTrigger className="w-full sm:w-44 bg-card border-border">
+                <SelectValue placeholder="Status" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All statuses</SelectItem>
+                <SelectItem value="Admitted">Admitted</SelectItem>
+                <SelectItem value="Outpatient">Outpatient</SelectItem>
+                <SelectItem value="Discharged">Discharged</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
-          <div className="flex gap-2">
-            <Button variant="outline" size="sm">
-              <Filter className="mr-2 h-4 w-4" /> Filter
-            </Button>
-            <Button size="sm">
-              <Plus className="mr-2 h-4 w-4" /> Add Patient
-            </Button>
-          </div>
+          <Dialog open={addOpen} onOpenChange={setAddOpen}>
+            <DialogTrigger asChild>
+              <Button size="sm"><Plus className="mr-2 h-4 w-4" /> Add Patient</Button>
+            </DialogTrigger>
+            <DialogContent className="sm:max-w-lg">
+              <DialogHeader><DialogTitle>Add New Patient ({nextPatientCode})</DialogTitle></DialogHeader>
+              <PatientForm form={form} setForm={setForm} />
+              <DialogFooter className="gap-2">
+                <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
+                <Button onClick={handleAddPatient}>Add Patient</Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
         </div>
+
+        <Dialog open={editOpen} onOpenChange={setEditOpen}>
+          <DialogContent className="sm:max-w-lg">
+            <DialogHeader><DialogTitle>Edit Patient</DialogTitle></DialogHeader>
+            <PatientForm form={form} setForm={setForm} />
+            <DialogFooter className="gap-2">
+              <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
+              <Button onClick={handleSaveEdit}>Save Changes</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
 
         <Card className="border-none shadow-sm">
           <CardContent className="p-0">
@@ -66,17 +315,19 @@ const Patients = () => {
               <TableHeader>
                 <TableRow className="bg-muted/50">
                   <TableHead>Patient</TableHead>
+                  <TableHead>Patient ID</TableHead>
                   <TableHead>ID</TableHead>
                   <TableHead className="hidden md:table-cell">Age/Gender</TableHead>
                   <TableHead className="hidden lg:table-cell">Phone</TableHead>
                   <TableHead>Department</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead className="hidden md:table-cell">Date</TableHead>
+                  <TableHead className="w-20">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {filtered.map((patient) => (
-                  <TableRow key={patient.id} className="hover:bg-muted/30 cursor-pointer">
+                  <TableRow key={patient.id} className="hover:bg-muted/30">
                     <TableCell>
                       <div className="flex items-center gap-3">
                         <Avatar className="h-8 w-8">
@@ -87,16 +338,27 @@ const Patients = () => {
                         <span className="font-medium text-sm">{patient.name}</span>
                       </div>
                     </TableCell>
-                    <TableCell className="text-muted-foreground text-sm">{patient.id}</TableCell>
+                    <TableCell className="text-muted-foreground text-sm">{patient.patientId}</TableCell>
+                    <TableCell className="text-muted-foreground text-sm">{patient.patientCode}</TableCell>
                     <TableCell className="hidden md:table-cell text-sm text-muted-foreground">{patient.age} / {patient.gender}</TableCell>
-                    <TableCell className="hidden lg:table-cell text-sm text-muted-foreground">{patient.phone}</TableCell>
-                    <TableCell className="text-sm">{patient.dept}</TableCell>
+                    <TableCell className="hidden lg:table-cell text-sm text-muted-foreground">{patient.phone || "—"}</TableCell>
+                    <TableCell className="text-sm">{patient.department}</TableCell>
                     <TableCell>
                       <Badge variant="outline" className={`text-xs ${statusColor(patient.status)}`}>
                         {patient.status}
                       </Badge>
                     </TableCell>
-                    <TableCell className="hidden md:table-cell text-sm text-muted-foreground">{patient.date}</TableCell>
+                    <TableCell className="hidden md:table-cell text-sm text-muted-foreground">{patient.registeredDate}</TableCell>
+                    <TableCell>
+                      <div className="flex items-center">
+                        <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEdit(patient)}>
+                          <Pencil className="h-4 w-4" />
+                        </Button>
+                        <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => handleDelete(patient.id)}>
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -107,5 +369,81 @@ const Patients = () => {
     </DashboardLayout>
   );
 };
+
+const PatientForm = ({
+  form,
+  setForm,
+}: {
+  form: {
+    name: string;
+    age: string;
+    gender: PatientGender;
+    phone: string;
+    department: string;
+    status: PatientStatus;
+    registeredDate: string;
+  };
+  setForm: Dispatch<SetStateAction<{
+    name: string;
+    age: string;
+    gender: PatientGender;
+    phone: string;
+    department: string;
+    status: PatientStatus;
+    registeredDate: string;
+  }>>;
+}) => (
+  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 py-2">
+    <div className="space-y-1.5">
+      <Label htmlFor="patient-name">Name</Label>
+      <Input id="patient-name" value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} />
+    </div>
+    <div className="space-y-1.5">
+      <Label htmlFor="patient-age">Age</Label>
+      <Input id="patient-age" type="number" min={0} value={form.age} onChange={(e) => setForm((f) => ({ ...f, age: e.target.value }))} />
+    </div>
+    <div className="space-y-1.5">
+      <Label>Gender</Label>
+      <Select value={form.gender} onValueChange={(v: PatientGender) => setForm((f) => ({ ...f, gender: v }))}>
+        <SelectTrigger><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="Male">Male</SelectItem>
+          <SelectItem value="Female">Female</SelectItem>
+          <SelectItem value="Other">Other</SelectItem>
+        </SelectContent>
+      </Select>
+    </div>
+    <div className="space-y-1.5">
+      <Label htmlFor="patient-phone">Phone</Label>
+      <Input id="patient-phone" value={form.phone} onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))} />
+    </div>
+    <div className="space-y-1.5">
+      <Label>Department</Label>
+      <Select value={form.department} onValueChange={(v) => setForm((f) => ({ ...f, department: v }))}>
+        <SelectTrigger><SelectValue placeholder="Select department" /></SelectTrigger>
+        <SelectContent>
+          {departments.map((dept) => (
+            <SelectItem key={dept} value={dept}>{dept}</SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+    <div className="space-y-1.5">
+      <Label>Status</Label>
+      <Select value={form.status} onValueChange={(v: PatientStatus) => setForm((f) => ({ ...f, status: v }))}>
+        <SelectTrigger><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="Admitted">Admitted</SelectItem>
+          <SelectItem value="Outpatient">Outpatient</SelectItem>
+          <SelectItem value="Discharged">Discharged</SelectItem>
+        </SelectContent>
+      </Select>
+    </div>
+    <div className="space-y-1.5 sm:col-span-2">
+      <Label htmlFor="patient-date">Registered Date</Label>
+      <Input id="patient-date" type="date" value={form.registeredDate} onChange={(e) => setForm((f) => ({ ...f, registeredDate: e.target.value }))} />
+    </div>
+  </div>
+);
 
 export default Patients;

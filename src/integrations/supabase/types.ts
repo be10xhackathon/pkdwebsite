@@ -14,6 +14,81 @@ export type Database = {
   }
   public: {
     Tables: {
+      appointments: {
+        Row: {
+          appointment_date: string
+          appointment_time: string
+          appointment_type: string
+          created_at: string
+          department: string
+          doctor_name: string
+          id: string
+          patient_name: string
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          appointment_date?: string
+          appointment_time: string
+          appointment_type: string
+          created_at?: string
+          department: string
+          doctor_name: string
+          id?: string
+          patient_name: string
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          appointment_date?: string
+          appointment_time?: string
+          appointment_type?: string
+          created_at?: string
+          department?: string
+          doctor_name?: string
+          id?: string
+          patient_name?: string
+          status?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      departments: {
+        Row: {
+          available: number
+          beds: number
+          created_at: string
+          doctors: number
+          head: string
+          id: string
+          name: string
+          patients: number
+          updated_at: string
+        }
+        Insert: {
+          available?: number
+          beds?: number
+          created_at?: string
+          doctors?: number
+          head: string
+          id?: string
+          name: string
+          patients?: number
+          updated_at?: string
+        }
+        Update: {
+          available?: number
+          beds?: number
+          created_at?: string
+          doctors?: number
+          head?: string
+          id?: string
+          name?: string
+          patients?: number
+          updated_at?: string
+        }
+        Relationships: []
+      }
       doctors: {
         Row: {
           created_at: string
@@ -116,6 +191,51 @@ export type Database = {
           treating_doctor?: string
           updated_at?: string
           ward?: string
+        }
+        Relationships: []
+      }
+      patients: {
+        Row: {
+          age: number
+          created_at: string
+          department: string
+          gender: string
+          id: string
+          initials: string
+          name: string
+          patient_code: string
+          phone: string | null
+          registered_date: string
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          age: number
+          created_at?: string
+          department: string
+          gender?: string
+          id?: string
+          initials?: string
+          name: string
+          patient_code: string
+          phone?: string | null
+          registered_date?: string
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          age?: number
+          created_at?: string
+          department?: string
+          gender?: string
+          id?: string
+          initials?: string
+          name?: string
+          patient_code?: string
+          phone?: string | null
+          registered_date?: string
+          status?: string
+          updated_at?: string
         }
         Relationships: []
       }

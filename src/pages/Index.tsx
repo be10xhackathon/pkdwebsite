@@ -1,34 +1,104 @@
+import { useMemo, useState } from "react";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { StatsCard } from "@/components/StatsCard";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Users, CalendarDays, Stethoscope, IndianRupee, ArrowRight } from "lucide-react";
+import { Users, CalendarDays, Stethoscope, IndianRupee, ArrowRight, Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Link } from "react-router-dom";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { toast } from "@/hooks/use-toast";
 
-const stats = [
-  { title: "Total Patients", value: "2,847", change: "+12% from last month", changeType: "positive" as const, icon: Users, iconBg: "bg-primary/10 text-primary" },
-  { title: "Appointments Today", value: "48", change: "6 pending confirmation", changeType: "neutral" as const, icon: CalendarDays, iconBg: "bg-info/10 text-info" },
-  { title: "Active Doctors", value: "124", change: "+3 new this month", changeType: "positive" as const, icon: Stethoscope, iconBg: "bg-success/10 text-success" },
-  { title: "Revenue (MTD)", value: "₹284K", change: "+8.2% from last month", changeType: "positive" as const, icon: IndianRupee, iconBg: "bg-warning/10 text-warning" },
-];
+type PatientStatus = "Admitted" | "Outpatient" | "Discharged";
+type AppointmentStatus = "Confirmed" | "Pending" | "Cancelled";
 
-const recentPatients = [
-  { name: "Sarah Johnson", id: "PT-2847", dept: "Cardiology", status: "Admitted", initials: "SJ" },
-  { name: "Michael Chen", id: "PT-2846", dept: "Orthopedics", status: "Outpatient", initials: "MC" },
-  { name: "Emily Davis", id: "PT-2845", dept: "Neurology", status: "Discharged", initials: "ED" },
-  { name: "James Wilson", id: "PT-2844", dept: "Pediatrics", status: "Admitted", initials: "JW" },
-  { name: "Maria Garcia", id: "PT-2843", dept: "Oncology", status: "Outpatient", initials: "MG" },
-];
+interface Patient {
+  id: string;
+  patientCode: string;
+  name: string;
+  age: number;
+  gender: string;
+  phone: string;
+  department: string;
+  status: PatientStatus;
+  registeredDate: string;
+  initials: string;
+}
 
-const upcomingAppointments = [
-  { patient: "Robert Brown", doctor: "Dr. Smith", time: "09:00 AM", type: "Check-up" },
-  { patient: "Lisa Anderson", doctor: "Dr. Patel", time: "09:30 AM", type: "Follow-up" },
-  { patient: "David Martinez", doctor: "Dr. Lee", time: "10:00 AM", type: "Consultation" },
-  { patient: "Jennifer Taylor", doctor: "Dr. Kim", time: "10:30 AM", type: "Surgery Prep" },
-  { patient: "William Thomas", doctor: "Dr. Jones", time: "11:00 AM", type: "Lab Review" },
-];
+interface Appointment {
+  id: string;
+  patient_name: string;
+  doctor_name: string;
+  department: string;
+  appointment_date: string;
+  appointment_time: string;
+  appointment_type: string;
+  status: AppointmentStatus;
+}
+
+interface Department {
+  id: string;
+  name: string;
+  head: string;
+  doctors: number;
+  patients: number;
+  beds: number;
+  available: number;
+}
+
+const PATIENTS_KEY = "pkd_patients_v1";
+const APPOINTMENTS_KEY = "pkd_appointments_v1";
+const DEPARTMENTS_KEY = "pkd_departments_v1";
+
+const safeJson = <T,>(key: string, fallback: T): T => {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as T;
+    return parsed ?? fallback;
+  } catch {
+    return fallback;
+  }
+};
+
+const safeArrayJson = <T,>(key: string): T[] => {
+  const parsed = safeJson<unknown>(key, []);
+  return Array.isArray(parsed) ? (parsed as T[]) : [];
+};
+
+const saveJson = (key: string, data: unknown) => {
+  localStorage.setItem(key, JSON.stringify(data));
+};
+
+const timeToMinutes = (value: string) => {
+  const m = value.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (!m) return Number.MAX_SAFE_INTEGER;
+  let hours = Number.parseInt(m[1], 10);
+  const mins = Number.parseInt(m[2], 10);
+  const meridiem = m[3].toUpperCase();
+  if (meridiem === "PM" && hours !== 12) hours += 12;
+  if (meridiem === "AM" && hours === 12) hours = 0;
+  return hours * 60 + mins;
+};
+
+const safeDateText = (value: unknown) => (typeof value === "string" ? value : "");
 
 const statusColor = (status: string) => {
   switch (status) {
@@ -39,20 +109,158 @@ const statusColor = (status: string) => {
   }
 };
 
+const appointmentStatusColor = (status: string) => {
+  switch (status) {
+    case "Confirmed": return "bg-success/10 text-success border-success/20";
+    case "Pending": return "bg-warning/10 text-warning border-warning/20";
+    case "Cancelled": return "bg-destructive/10 text-destructive border-destructive/20";
+    default: return "";
+  }
+};
+
+const getInitials = (name: string) => {
+  const parts = name.trim().split(/\s+/);
+  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+  return parts[0]?.slice(0, 2).toUpperCase() || "NA";
+};
+
 const Index = () => {
+  const [patients, setPatients] = useState<Patient[]>(() => safeArrayJson<Patient>(PATIENTS_KEY));
+  const [appointments, setAppointments] = useState<Appointment[]>(() => safeArrayJson<Appointment>(APPOINTMENTS_KEY));
+  const [departments, setDepartments] = useState<Department[]>(() => safeArrayJson<Department>(DEPARTMENTS_KEY));
+
+  const [editPatientOpen, setEditPatientOpen] = useState(false);
+  const [editingPatientId, setEditingPatientId] = useState<string | null>(null);
+  const [patientForm, setPatientForm] = useState({ name: "", department: "", status: "Outpatient" as PatientStatus });
+
+  const [editAppointmentOpen, setEditAppointmentOpen] = useState(false);
+  const [editingAppointmentId, setEditingAppointmentId] = useState<string | null>(null);
+  const [appointmentForm, setAppointmentForm] = useState({
+    patient_name: "",
+    doctor_name: "",
+    department: "",
+    appointment_date: new Date().toISOString().split("T")[0],
+    appointment_time: "",
+    appointment_type: "Consultation",
+    status: "Pending" as AppointmentStatus,
+  });
+
+  const today = new Date().toISOString().split("T")[0];
+  const totalDoctors = departments.reduce((sum, d) => sum + d.doctors, 0);
+  const todayAppointments = appointments.filter((a) => a.appointment_date === today);
+  const pendingToday = todayAppointments.filter((a) => a.status === "Pending").length;
+  const totalRevenue = patients.length * 2500;
+
+  const stats = [
+    { title: "Total Patients", value: String(patients.length), change: `${patients.filter((p) => p.status === "Admitted").length} admitted`, changeType: "neutral" as const, icon: Users, iconBg: "bg-primary/10 text-primary" },
+    { title: "Appointments Today", value: String(todayAppointments.length), change: `${pendingToday} pending confirmation`, changeType: "neutral" as const, icon: CalendarDays, iconBg: "bg-info/10 text-info" },
+    { title: "Active Doctors", value: String(totalDoctors), change: `${departments.length} departments`, changeType: "positive" as const, icon: Stethoscope, iconBg: "bg-success/10 text-success" },
+    { title: "Revenue (Est.)", value: `₹${(totalRevenue / 1000).toFixed(0)}K`, change: "Estimated from patient records", changeType: "neutral" as const, icon: IndianRupee, iconBg: "bg-warning/10 text-warning" },
+  ];
+
+  const recentPatients = useMemo(
+    () =>
+      [...patients]
+        .sort((a, b) => safeDateText(b.registeredDate).localeCompare(safeDateText(a.registeredDate)))
+        .slice(0, 5),
+    [patients]
+  );
+
+  const upcomingAppointments = useMemo(
+    () =>
+      [...appointments]
+        .sort((a, b) => {
+          const dateCmp = safeDateText(a.appointment_date).localeCompare(safeDateText(b.appointment_date));
+          if (dateCmp !== 0) return dateCmp;
+          return timeToMinutes(safeDateText(a.appointment_time)) - timeToMinutes(safeDateText(b.appointment_time));
+        })
+        .slice(0, 5),
+    [appointments]
+  );
+
+  const openPatientEdit = (patient: Patient) => {
+    setEditingPatientId(patient.id);
+    setPatientForm({
+      name: patient.name,
+      department: patient.department,
+      status: patient.status,
+    });
+    setEditPatientOpen(true);
+  };
+
+  const savePatientEdit = () => {
+    if (!editingPatientId || !patientForm.name.trim() || !patientForm.department) {
+      toast({ title: "Missing fields", description: "Name and department are required.", variant: "destructive" });
+      return;
+    }
+    const updated = patients.map((p) =>
+      p.id === editingPatientId
+        ? {
+            ...p,
+            name: patientForm.name.trim(),
+            department: patientForm.department,
+            status: patientForm.status,
+            initials: getInitials(patientForm.name),
+          }
+        : p
+    );
+    setPatients(updated);
+    saveJson(PATIENTS_KEY, updated);
+    setEditPatientOpen(false);
+    setEditingPatientId(null);
+    toast({ title: "Patient updated", description: "Dashboard and Patients module are in sync." });
+  };
+
+  const openAppointmentEdit = (apt: Appointment) => {
+    setEditingAppointmentId(apt.id);
+    setAppointmentForm({
+      patient_name: apt.patient_name,
+      doctor_name: apt.doctor_name,
+      department: apt.department,
+      appointment_date: apt.appointment_date,
+      appointment_time: apt.appointment_time,
+      appointment_type: apt.appointment_type,
+      status: apt.status,
+    });
+    setEditAppointmentOpen(true);
+  };
+
+  const saveAppointmentEdit = () => {
+    if (!editingAppointmentId || !appointmentForm.patient_name.trim() || !appointmentForm.doctor_name.trim() || !appointmentForm.department || !appointmentForm.appointment_time.trim()) {
+      toast({ title: "Missing fields", description: "Fill all required appointment fields.", variant: "destructive" });
+      return;
+    }
+    const updated = appointments.map((a) =>
+      a.id === editingAppointmentId
+        ? {
+            ...a,
+            patient_name: appointmentForm.patient_name.trim(),
+            doctor_name: appointmentForm.doctor_name.trim(),
+            department: appointmentForm.department,
+            appointment_date: appointmentForm.appointment_date,
+            appointment_time: appointmentForm.appointment_time.trim().toUpperCase(),
+            appointment_type: appointmentForm.appointment_type,
+            status: appointmentForm.status,
+          }
+        : a
+    );
+    setAppointments(updated);
+    saveJson(APPOINTMENTS_KEY, updated);
+    setEditAppointmentOpen(false);
+    setEditingAppointmentId(null);
+    toast({ title: "Appointment updated", description: "Dashboard and Appointments module are in sync." });
+  };
+
   return (
     <DashboardLayout title="Dashboard" subtitle="Welcome back, Leela Maria">
       <div className="space-y-6">
-        {/* Stats */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {stats.map((stat) => (
             <StatsCard key={stat.title} {...stat} />
           ))}
         </div>
 
-        {/* Content Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Recent Patients */}
           <Card className="border-none shadow-sm">
             <CardHeader className="flex flex-row items-center justify-between pb-2">
               <CardTitle className="text-base font-semibold">Recent Patients</CardTitle>
@@ -63,7 +271,9 @@ const Index = () => {
               </Button>
             </CardHeader>
             <CardContent className="space-y-3">
-              {recentPatients.map((patient) => (
+              {recentPatients.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No patient records yet.</p>
+              ) : recentPatients.map((patient) => (
                 <div key={patient.id} className="flex items-center justify-between p-3 rounded-lg bg-muted/30 hover:bg-muted/50 transition-colors">
                   <div className="flex items-center gap-3">
                     <Avatar className="h-9 w-9">
@@ -73,18 +283,22 @@ const Index = () => {
                     </Avatar>
                     <div>
                       <p className="text-sm font-medium text-foreground">{patient.name}</p>
-                      <p className="text-xs text-muted-foreground">{patient.id} · {patient.dept}</p>
+                      <p className="text-xs text-muted-foreground">{patient.patientCode} · {patient.department}</p>
                     </div>
                   </div>
-                  <Badge variant="outline" className={`text-xs ${statusColor(patient.status)}`}>
-                    {patient.status}
-                  </Badge>
+                  <div className="flex items-center gap-2">
+                    <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openPatientEdit(patient)}>
+                      <Pencil className="h-3.5 w-3.5" />
+                    </Button>
+                    <Badge variant="outline" className={`text-xs ${statusColor(patient.status)}`}>
+                      {patient.status}
+                    </Badge>
+                  </div>
                 </div>
               ))}
             </CardContent>
           </Card>
 
-          {/* Upcoming Appointments */}
           <Card className="border-none shadow-sm">
             <CardHeader className="flex flex-row items-center justify-between pb-2">
               <CardTitle className="text-base font-semibold">Upcoming Appointments</CardTitle>
@@ -95,26 +309,111 @@ const Index = () => {
               </Button>
             </CardHeader>
             <CardContent className="space-y-3">
-              {upcomingAppointments.map((apt, i) => (
-                <div key={i} className="flex items-center justify-between p-3 rounded-lg bg-muted/30 hover:bg-muted/50 transition-colors">
+              {upcomingAppointments.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No appointments yet.</p>
+              ) : upcomingAppointments.map((apt) => (
+                <div key={apt.id} className="flex items-center justify-between p-3 rounded-lg bg-muted/30 hover:bg-muted/50 transition-colors">
                   <div className="flex items-center gap-3">
                     <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent text-accent-foreground text-xs font-bold">
-                      {apt.time.split(":")[0]}
+                      {apt.appointment_time.split(":")[0]}
                     </div>
                     <div>
-                      <p className="text-sm font-medium text-foreground">{apt.patient}</p>
-                      <p className="text-xs text-muted-foreground">{apt.doctor} · {apt.time}</p>
+                      <p className="text-sm font-medium text-foreground">{apt.patient_name}</p>
+                      <p className="text-xs text-muted-foreground">{apt.doctor_name} · {apt.appointment_time}</p>
                     </div>
                   </div>
-                  <Badge variant="secondary" className="text-xs">
-                    {apt.type}
-                  </Badge>
+                  <div className="flex items-center gap-2">
+                    <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openAppointmentEdit(apt)}>
+                      <Pencil className="h-3.5 w-3.5" />
+                    </Button>
+                    <Badge variant="outline" className={`text-xs ${appointmentStatusColor(apt.status)}`}>
+                      {apt.status}
+                    </Badge>
+                  </div>
                 </div>
               ))}
             </CardContent>
           </Card>
         </div>
       </div>
+
+      <Dialog open={editPatientOpen} onOpenChange={setEditPatientOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader><DialogTitle>Edit Patient</DialogTitle></DialogHeader>
+          <div className="space-y-3 py-2">
+            <div className="space-y-1.5">
+              <Label>Name</Label>
+              <Input value={patientForm.name} onChange={(e) => setPatientForm((f) => ({ ...f, name: e.target.value }))} />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Department</Label>
+              <Input value={patientForm.department} onChange={(e) => setPatientForm((f) => ({ ...f, department: e.target.value }))} />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Status</Label>
+              <Select value={patientForm.status} onValueChange={(v: PatientStatus) => setPatientForm((f) => ({ ...f, status: v }))}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="Admitted">Admitted</SelectItem>
+                  <SelectItem value="Outpatient">Outpatient</SelectItem>
+                  <SelectItem value="Discharged">Discharged</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <DialogFooter className="gap-2">
+            <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
+            <Button onClick={savePatientEdit}>Save Changes</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={editAppointmentOpen} onOpenChange={setEditAppointmentOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader><DialogTitle>Edit Appointment</DialogTitle></DialogHeader>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 py-2">
+            <div className="space-y-1.5">
+              <Label>Patient Name</Label>
+              <Input value={appointmentForm.patient_name} onChange={(e) => setAppointmentForm((f) => ({ ...f, patient_name: e.target.value }))} />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Doctor Name</Label>
+              <Input value={appointmentForm.doctor_name} onChange={(e) => setAppointmentForm((f) => ({ ...f, doctor_name: e.target.value }))} />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Department</Label>
+              <Input value={appointmentForm.department} onChange={(e) => setAppointmentForm((f) => ({ ...f, department: e.target.value }))} />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Type</Label>
+              <Input value={appointmentForm.appointment_type} onChange={(e) => setAppointmentForm((f) => ({ ...f, appointment_type: e.target.value }))} />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Date</Label>
+              <Input type="date" value={appointmentForm.appointment_date} onChange={(e) => setAppointmentForm((f) => ({ ...f, appointment_date: e.target.value }))} />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Time</Label>
+              <Input value={appointmentForm.appointment_time} onChange={(e) => setAppointmentForm((f) => ({ ...f, appointment_time: e.target.value }))} />
+            </div>
+            <div className="space-y-1.5 sm:col-span-2">
+              <Label>Status</Label>
+              <Select value={appointmentForm.status} onValueChange={(v: AppointmentStatus) => setAppointmentForm((f) => ({ ...f, status: v }))}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="Confirmed">Confirmed</SelectItem>
+                  <SelectItem value="Pending">Pending</SelectItem>
+                  <SelectItem value="Cancelled">Cancelled</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <DialogFooter className="gap-2">
+            <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
+            <Button onClick={saveAppointmentEdit}>Save Changes</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </DashboardLayout>
   );
 };

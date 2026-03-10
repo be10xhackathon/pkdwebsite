@@ -6,7 +6,6 @@ import {
   BedDouble,
   FileText,
   Settings,
-  Activity,
   ClipboardPlus,
   Hotel,
   Pill,
@@ -56,13 +55,16 @@ export function AppSidebar() {
     <Sidebar collapsible="icon">
       <SidebarHeader className="p-4">
         <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-sidebar-primary">
-            <Activity className="h-5 w-5 text-sidebar-primary-foreground" />
+          <div className="h-9 w-9 shrink-0 overflow-hidden rounded-lg border border-sidebar-border/50 bg-sidebar-primary/10">
+            <img
+              src="/favicon.png"
+              alt="PKD Hospital"
+              className="h-full w-full object-cover"
+            />
           </div>
           {!collapsed && (
             <div>
-              <h2 className="text-sm font-bold text-sidebar-primary-foreground">PKD Nursing Home</h2>
-              <p className="text-xs text-sidebar-foreground/60">Hospital Management System</p>
+              <h2 className="text-sm font-bold text-sidebar-primary-foreground">PKD Hospital Management System</h2>
             </div>
           )}
         </div>
@@ -118,7 +120,7 @@ export function AppSidebar() {
       <SidebarFooter className="p-4">
         {!collapsed && (
           <div className="rounded-lg bg-sidebar-accent p-3">
-            <p className="text-xs text-sidebar-foreground/70">v1.0.0 — PKD Nursing Home</p>
+            <p className="text-xs text-sidebar-foreground/70">v1.0.0 - PKD Hospital Management System</p>
           </div>
         )}
       </SidebarFooter>
