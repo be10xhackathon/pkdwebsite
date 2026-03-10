@@ -63,7 +63,28 @@ const departments = [
   "General Medicine",
 ];
 
-const defaultPatients: Patient[] = [];
+const defaultPatients: Patient[] = [
+  { id: "1", patientId: "PID-3001", patientCode: "PT-3001", name: "Rajesh Kumar", age: 45, gender: "Male", phone: "9876543001", department: "Cardiology", status: "Admitted", registeredDate: "2026-03-01", initials: "RK" },
+  { id: "2", patientId: "PID-3002", patientCode: "PT-3002", name: "Priya Sharma", age: 32, gender: "Female", phone: "9876543002", department: "Neurology", status: "Outpatient", registeredDate: "2026-03-01", initials: "PS" },
+  { id: "3", patientId: "PID-3003", patientCode: "PT-3003", name: "Arun Selvam", age: 58, gender: "Male", phone: "9876543003", department: "Orthopedics", status: "Admitted", registeredDate: "2026-03-02", initials: "AS" },
+  { id: "4", patientId: "PID-3004", patientCode: "PT-3004", name: "Meena Lakshmi", age: 27, gender: "Female", phone: "9876543004", department: "Dermatology", status: "Outpatient", registeredDate: "2026-03-02", initials: "ML" },
+  { id: "5", patientId: "PID-3005", patientCode: "PT-3005", name: "Karthik Rajan", age: 41, gender: "Male", phone: "9876543005", department: "Pulmonology", status: "Discharged", registeredDate: "2026-03-03", initials: "KR" },
+  { id: "6", patientId: "PID-3006", patientCode: "PT-3006", name: "Divya Nair", age: 35, gender: "Female", phone: "9876543006", department: "Pediatrics", status: "Outpatient", registeredDate: "2026-03-03", initials: "DN" },
+  { id: "7", patientId: "PID-3007", patientCode: "PT-3007", name: "Suresh Babu", age: 62, gender: "Male", phone: "9876543007", department: "General Medicine", status: "Admitted", registeredDate: "2026-03-04", initials: "SB" },
+  { id: "8", patientId: "PID-3008", patientCode: "PT-3008", name: "Kavitha Sundaram", age: 29, gender: "Female", phone: "9876543008", department: "Oncology", status: "Outpatient", registeredDate: "2026-03-04", initials: "KS" },
+  { id: "9", patientId: "PID-3009", patientCode: "PT-3009", name: "Murugan Pillai", age: 53, gender: "Male", phone: "9876543009", department: "Cardiology", status: "Discharged", registeredDate: "2026-03-05", initials: "MP" },
+  { id: "10", patientId: "PID-3010", patientCode: "PT-3010", name: "Lakshmi Devi", age: 44, gender: "Female", phone: "9876543010", department: "Neurology", status: "Admitted", registeredDate: "2026-03-05", initials: "LD" },
+  { id: "11", patientId: "PID-3011", patientCode: "PT-3011", name: "Vijay Anand", age: 37, gender: "Male", phone: "9876543011", department: "Orthopedics", status: "Outpatient", registeredDate: "2026-03-06", initials: "VA" },
+  { id: "12", patientId: "PID-3012", patientCode: "PT-3012", name: "Sangeetha Rani", age: 31, gender: "Female", phone: "9876543012", department: "Dermatology", status: "Outpatient", registeredDate: "2026-03-06", initials: "SR" },
+  { id: "13", patientId: "PID-3013", patientCode: "PT-3013", name: "Ganesh Moorthy", age: 49, gender: "Male", phone: "9876543013", department: "Pulmonology", status: "Admitted", registeredDate: "2026-03-07", initials: "GM" },
+  { id: "14", patientId: "PID-3014", patientCode: "PT-3014", name: "Revathi Kumari", age: 26, gender: "Female", phone: "9876543014", department: "Pediatrics", status: "Outpatient", registeredDate: "2026-03-07", initials: "RK" },
+  { id: "15", patientId: "PID-3015", patientCode: "PT-3015", name: "Balaji Venkat", age: 55, gender: "Male", phone: "9876543015", department: "General Medicine", status: "Discharged", registeredDate: "2026-03-08", initials: "BV" },
+  { id: "16", patientId: "PID-3016", patientCode: "PT-3016", name: "Anitha Jayaram", age: 38, gender: "Female", phone: "9876543016", department: "Oncology", status: "Admitted", registeredDate: "2026-03-08", initials: "AJ" },
+  { id: "17", patientId: "PID-3017", patientCode: "PT-3017", name: "Senthil Nathan", age: 46, gender: "Male", phone: "9876543017", department: "Cardiology", status: "Outpatient", registeredDate: "2026-03-09", initials: "SN" },
+  { id: "18", patientId: "PID-3018", patientCode: "PT-3018", name: "Padma Priya", age: 33, gender: "Female", phone: "9876543018", department: "Neurology", status: "Outpatient", registeredDate: "2026-03-09", initials: "PP" },
+  { id: "19", patientId: "PID-3019", patientCode: "PT-3019", name: "Hariharan Iyer", age: 60, gender: "Male", phone: "9876543019", department: "Orthopedics", status: "Admitted", registeredDate: "2026-03-10", initials: "HI" },
+  { id: "20", patientId: "PID-3020", patientCode: "PT-3020", name: "Janani Krishnan", age: 24, gender: "Female", phone: "9876543020", department: "General Medicine", status: "Outpatient", registeredDate: "2026-03-10", initials: "JK" },
+];
 
 const statusColor = (status: string) => {
   switch (status) {
