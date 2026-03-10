@@ -336,6 +336,23 @@ const Doctors = () => {
                       <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEditDialog(doctor)}>
                         <Pencil className="h-3.5 w-3.5" />
                       </Button>
+                      <AlertDialog>
+                        <AlertDialogTrigger asChild>
+                          <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive hover:text-destructive">
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </AlertDialogTrigger>
+                        <AlertDialogContent>
+                          <AlertDialogHeader>
+                            <AlertDialogTitle>Delete Doctor</AlertDialogTitle>
+                            <AlertDialogDescription>Are you sure you want to delete {doctor.name}? This action cannot be undone.</AlertDialogDescription>
+                          </AlertDialogHeader>
+                          <AlertDialogFooter>
+                            <AlertDialogCancel>Cancel</AlertDialogCancel>
+                            <AlertDialogAction onClick={() => deleteMutation.mutate(doctor.id)} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">Delete</AlertDialogAction>
+                          </AlertDialogFooter>
+                        </AlertDialogContent>
+                      </AlertDialog>
                       <Badge variant="outline" className={`text-xs ${statusColor(doctor.status)}`}>{doctor.status}</Badge>
                     </div>
                   </div>
