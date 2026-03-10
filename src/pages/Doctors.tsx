@@ -159,7 +159,7 @@ const Doctors = () => {
     },
   });
 
-
+  const handleAdd = () => {
     const trimmedName = form.name.trim();
     const trimmedSpecialty = form.specialty.trim();
     if (!trimmedName || !trimmedSpecialty || !form.dept) {
