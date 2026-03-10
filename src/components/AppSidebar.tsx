@@ -3,7 +3,6 @@ import {
   Users,
   CalendarDays,
   Stethoscope,
-  BedDouble,
   FileText,
   Settings,
   ClipboardPlus,
