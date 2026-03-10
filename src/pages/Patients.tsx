@@ -63,11 +63,7 @@ const departments = [
   "General Medicine",
 ];
 
-const defaultPatients: Patient[] = [
-  { id: "1", patientId: "PID-2847", patientCode: "PT-2847", name: "Sarah Johnson", age: 45, gender: "Female", phone: "(555) 123-4567", department: "Cardiology", status: "Admitted", registeredDate: "2026-03-06", initials: "SJ" },
-  { id: "2", patientId: "PID-2846", patientCode: "PT-2846", name: "Michael Chen", age: 32, gender: "Male", phone: "(555) 234-5678", department: "Orthopedics", status: "Outpatient", registeredDate: "2026-03-06", initials: "MC" },
-  { id: "3", patientId: "PID-2845", patientCode: "PT-2845", name: "Emily Davis", age: 28, gender: "Female", phone: "(555) 345-6789", department: "Neurology", status: "Discharged", registeredDate: "2026-03-05", initials: "ED" },
-];
+const defaultPatients: Patient[] = [];
 
 const statusColor = (status: string) => {
   switch (status) {
