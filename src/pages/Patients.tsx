@@ -118,7 +118,11 @@ const savePatients = (patients: Patient[]) => {
 const normalizePhone = (phone: string) => phone.replace(/\D/g, "");
 
 const Patients = () => {
-  const [patients, setPatients] = useState<Patient[]>(loadPatients);
+  // Clear all patients on first load
+  if (typeof window !== 'undefined') {
+    localStorage.removeItem(STORAGE_KEY);
+  }
+  const [patients, setPatients] = useState<Patient[]>([]);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | PatientStatus>("all");
   const [addOpen, setAddOpen] = useState(false);
