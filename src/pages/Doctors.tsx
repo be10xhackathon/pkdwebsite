@@ -145,7 +145,21 @@ const Doctors = () => {
     },
   });
 
-  const handleAdd = () => {
+  const deleteMutation = useMutation({
+    mutationFn: async (id: string) => {
+      const { error } = await supabase.from("doctors").delete().eq("id", id);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["doctors"] });
+      toast({ title: "Doctor deleted", description: "Doctor has been removed." });
+    },
+    onError: (err: any) => {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    },
+  });
+
+
     const trimmedName = form.name.trim();
     const trimmedSpecialty = form.specialty.trim();
     if (!trimmedName || !trimmedSpecialty || !form.dept) {
