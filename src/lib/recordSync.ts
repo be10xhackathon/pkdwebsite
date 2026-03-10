@@ -3,7 +3,7 @@ export const IPD_STORAGE_KEY = "pkd_ipd_v1";
 export const OPD_STORAGE_KEY = "pkd_opd_v1";
 
 export interface PatientRecord {
-  id: string;
+  id?: string;
   patientId?: string;
   patientCode?: string;
 }
