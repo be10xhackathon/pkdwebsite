@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -8,180 +8,268 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter, DialogClose } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Search, Plus, Stethoscope, Clock3, UserRound, Pencil } from "lucide-react";
+import { Search, Plus, Stethoscope, Clock3, UserRound, Pencil, Receipt } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
-import { OPD_STORAGE_KEY, PATIENTS_STORAGE_KEY, syncIpdOpdWithPatients } from "@/lib/recordSync";
+import { apiGet, apiPost, apiPut } from "@/lib/api";
+import { useNavigate } from "react-router-dom";
 
 interface PatientLite {
   patientId: string;
-  patientCode?: string;
+  patientCode: string;
   name: string;
   age: number;
   gender: string;
-  phone: string;
-  department: string;
+  mobile: string;
+  location: string;
+}
+
+interface PatientApiRow {
+  id: string;
+  patient_code?: string;
+  name: string;
+  age: number;
+  gender: string;
+  mobile?: string;
+  location?: string;
+}
+interface DoctorApiRow {
+  name: string;
 }
 
 interface OPDVisit {
   id: string;
+  patient_code: string;
   patient_id: string;
   patient_name: string;
   age: number;
   gender: string;
   doctor_name: string;
-  department: string;
+  location: string;
   visit_date: string;
   visit_time: string;
   token_no: string;
   status: "Waiting" | "In Consultation" | "Completed";
 }
 
+const todayIso = () => new Date().toISOString().split("T")[0];
+
 const emptyForm = {
+  patient_code: "",
   patient_id: "",
   patient_name: "",
   age: "",
   gender: "Male",
   doctor_name: "",
-  department: "General Medicine",
-  visit_date: new Date().toISOString().split("T")[0],
+  location: "General Medicine",
+  visit_date: todayIso(),
   visit_time: "",
   token_no: "",
   status: "Waiting" as OPDVisit["status"],
 };
 
-const loadPatients = (): PatientLite[] => {
-  try {
-    const raw = localStorage.getItem(PATIENTS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as Array<Partial<PatientLite>>;
-    return Array.isArray(parsed)
-      ? parsed.map((p) => ({
-          patientId: p.patientId || (p.patientCode ? p.patientCode.replace(/^PT-/, "PID-") : ""),
-          patientCode: p.patientCode,
-          name: p.name || "",
-          age: Number(p.age || 0),
-          gender: p.gender || "Male",
-          phone: p.phone || "",
-          department: p.department || "",
-        }))
-      : [];
-  } catch {
-    return [];
-  }
+const normalizeDate = (value?: string) => {
+  if (!value) return todayIso();
+  const match = String(value).match(/^\d{4}-\d{2}-\d{2}/);
+  return match ? match[0] : todayIso();
 };
 
-const loadOpd = (patients: PatientLite[]): OPDVisit[] => {
-  try {
-    const sync = syncIpdOpdWithPatients(patients);
-    const raw = localStorage.getItem(OPD_STORAGE_KEY);
-    const parsed = raw ? (JSON.parse(raw) as OPDVisit[]) : [];
-    if (sync.opdRemoved > 0) {
-      toast({ title: "OPD sync", description: `${sync.opdRemoved} OPD record(s) removed due to missing PatientID.` });
-    }
-    return Array.isArray(parsed)
-      ? parsed.filter((r) => sync.patients.some((p) => p.patientId === r.patient_id))
-      : [];
-  } catch {
-    return [];
-  }
-};
-
-const saveOpd = (records: OPDVisit[]) => {
-  localStorage.setItem(OPD_STORAGE_KEY, JSON.stringify(records));
+const currentTimeCompact = () => {
+  const now = new Date();
+  const hours24 = now.getHours();
+  const minutes = String(now.getMinutes()).padStart(2, "0");
+  const suffix = hours24 >= 12 ? "PM" : "AM";
+  const hours12 = hours24 % 12 || 12;
+  return `${hours12}:${minutes}${suffix}`;
 };
 
 const statusColor = (status: OPDVisit["status"]) => {
   switch (status) {
-    case "Waiting": return "bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-300";
-    case "In Consultation": return "bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300";
-    case "Completed": return "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300";
-    default: return "bg-muted text-muted-foreground";
+    case "Waiting":
+      return "bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-300";
+    case "In Consultation":
+      return "bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300";
+    case "Completed":
+      return "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300";
+    default:
+      return "bg-muted text-muted-foreground";
   }
 };
 
 const OPD = () => {
-  const [patients] = useState<PatientLite[]>(loadPatients);
-  const [visits, setVisits] = useState<OPDVisit[]>(() => loadOpd(patients));
+  const navigate = useNavigate();
+  const [patients, setPatients] = useState<PatientLite[]>([]);
+  const [doctorOptions, setDoctorOptions] = useState<string[]>([]);
+  const [visits, setVisits] = useState<OPDVisit[]>([]);
+  const [loadingVisits, setLoadingVisits] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [patientLookup, setPatientLookup] = useState("");
   const [form, setForm] = useState(emptyForm);
 
   const patientOptions = useMemo(
-    () => patients.filter((p) => p.patientId && p.name).sort((a, b) => a.name.localeCompare(b.name)),
+    () => patients.filter((p) => p.patientCode && p.name).sort((a, b) => a.name.localeCompare(b.name)),
     [patients]
   );
 
   const filtered = visits.filter((v) => {
     const q = search.toLowerCase();
     return (
-      v.patient_id.toLowerCase().includes(q) ||
+      v.patient_code.toLowerCase().includes(q) ||
       v.patient_name.toLowerCase().includes(q) ||
       v.doctor_name.toLowerCase().includes(q) ||
-      v.department.toLowerCase().includes(q) ||
+      v.location.toLowerCase().includes(q) ||
       v.token_no.toLowerCase().includes(q) ||
       v.status.toLowerCase().includes(q)
     );
   });
 
+  const loadPatients = async () => {
+    const rows = await apiGet<PatientApiRow[]>("/patients");
+    setPatients(
+      (rows || []).map((p) => ({
+        patientId: p.id,
+        patientCode: p.patient_code || "",
+        name: p.name || "",
+        age: Number(p.age || 0),
+        gender: p.gender || "Male",
+        mobile: p.mobile || "",
+        location: p.location || "",
+      }))
+    );
+  };
+
+  const loadVisits = async () => {
+    setLoadingVisits(true);
+    try {
+      const rows = await apiGet<OPDVisit[]>("/opd-visits");
+      setVisits(
+        (rows || []).map((v) => ({
+          ...v,
+          visit_date: normalizeDate(v.visit_date),
+          patient_code: v.patient_code || "",
+          patient_id: v.patient_id || "",
+          token_no: v.token_no || "",
+        }))
+      );
+    } catch (error: any) {
+      toast({ title: "Failed to load OPD visits", description: error?.message || "Unable to load opd_visits table.", variant: "destructive" });
+    } finally {
+      setLoadingVisits(false);
+    }
+  };
+
+  const loadDoctors = async () => {
+    const rows = await apiGet<DoctorApiRow[]>("/doctors");
+    setDoctorOptions(
+      [...new Set((rows || []).map((d) => (d?.name || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b))
+    );
+  };
+
+  useEffect(() => {
+    const init = async () => {
+      try {
+        await loadPatients();
+        await loadDoctors();
+        await loadVisits();
+      } catch (error: any) {
+        toast({ title: "Failed to load OPD data", description: error?.message || "Unable to load OPD module.", variant: "destructive" });
+      }
+    };
+    void init();
+  }, []);
+
   const closeDialog = () => {
     setOpen(false);
     setEditingId(null);
+    setPatientLookup("");
     setForm(emptyForm);
   };
 
-  const onPatientIdSelect = (pid: string) => {
-    const p = patientOptions.find((x) => x.patientId === pid);
+  const getPatientOptionLabel = (p: PatientLite) => `${p.name} - ${p.patientCode}`;
+
+  const findPatientFromLookup = (value: string) => {
+    const key = value.trim().toLowerCase();
+    if (!key) return undefined;
+    return patientOptions.find((p) => {
+      return (
+        getPatientOptionLabel(p).toLowerCase() === key ||
+        p.name.trim().toLowerCase() === key ||
+        p.patientCode.trim().toLowerCase() === key
+      );
+    });
+  };
+
+  const onPatientLookupChange = (value: string) => {
+    setPatientLookup(value);
+    const p = findPatientFromLookup(value);
     if (!p) return;
     setForm((f) => ({
       ...f,
+      patient_code: p.patientCode,
       patient_id: p.patientId,
       patient_name: p.name,
       age: String(p.age),
       gender: p.gender || "Male",
-      department: p.department || f.department,
+      location: p.location || f.location,
     }));
   };
 
-  const handleSubmit = () => {
-    if (!form.patient_id || !form.patient_name || !form.doctor_name || !form.visit_time) {
-      toast({ title: "Missing fields", description: "PatientID, patient name, doctor and time are required.", variant: "destructive" });
+  const handleSubmit = async () => {
+    if (!form.patient_code || !form.patient_name || !form.doctor_name || !form.visit_time) {
+      toast({ title: "Missing fields", description: "Patient Code, patient name, doctor and time are required.", variant: "destructive" });
       return;
     }
-    if (!patients.some((p) => p.patientId === form.patient_id)) {
-      toast({ title: "Invalid PatientID", description: "PatientID not found in Patients table.", variant: "destructive" });
+    if (!patientOptions.some((p) => p.patientCode === form.patient_code)) {
+      toast({ title: "Invalid Patient Code", description: "Patient Code not found in Patients table.", variant: "destructive" });
       return;
     }
-    const payload: OPDVisit = {
-      id: editingId || crypto.randomUUID(),
+
+    const payload = {
+      patient_code: form.patient_code,
       patient_id: form.patient_id,
       patient_name: form.patient_name.trim(),
       age: Number.parseInt(form.age, 10),
       gender: form.gender,
       doctor_name: form.doctor_name.trim(),
-      department: form.department,
+      location: form.location,
       visit_date: form.visit_date,
       visit_time: form.visit_time.trim().toUpperCase(),
       token_no: form.token_no.trim() || `TK-${Date.now().toString().slice(-4)}`,
       status: form.status,
     };
-    const next = editingId ? visits.map((v) => (v.id === editingId ? payload : v)) : [payload, ...visits];
-    setVisits(next);
-    saveOpd(next);
-    toast({ title: editingId ? "Visit updated" : "Visit added", description: editingId ? "OPD record updated." : "New OPD visit recorded." });
-    closeDialog();
+
+    setSubmitting(true);
+    try {
+      if (editingId) {
+        await apiPut(`/opd-visits/${editingId}`, payload);
+      } else {
+        await apiPost("/opd-visits", payload);
+      }
+      await loadVisits();
+      toast({ title: editingId ? "Visit updated" : "Visit added", description: editingId ? "OPD record updated." : "New OPD visit recorded." });
+      closeDialog();
+    } catch (error: any) {
+      toast({ title: "Save failed", description: error?.message || "Unable to save OPD visit.", variant: "destructive" });
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const openEdit = (v: OPDVisit) => {
     setEditingId(v.id);
+    const matched = patientOptions.find((p) => p.patientCode === v.patient_code);
+    setPatientLookup(matched ? getPatientOptionLabel(matched) : `${v.patient_name} - ${v.patient_code}`);
     setForm({
+      patient_code: v.patient_code,
       patient_id: v.patient_id,
       patient_name: v.patient_name,
       age: String(v.age),
       gender: v.gender,
       doctor_name: v.doctor_name,
-      department: v.department,
-      visit_date: v.visit_date,
+      location: v.location,
+      visit_date: normalizeDate(v.visit_date),
       visit_time: v.visit_time,
       token_no: v.token_no,
       status: v.status,
@@ -204,33 +292,65 @@ const OPD = () => {
       <div className="flex flex-col sm:flex-row gap-3 mb-4 items-start sm:items-center justify-between">
         <div className="relative w-full sm:w-72">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input placeholder="Search PatientID, token, doctor..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" />
+          <Input placeholder="Search Patient Code, token, doctor..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" />
         </div>
         <Dialog open={open} onOpenChange={(v) => (v ? setOpen(true) : closeDialog())}>
           <DialogTrigger asChild><Button><Plus className="h-4 w-4 mr-1" /> Add OPD Visit</Button></DialogTrigger>
           <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
             <DialogHeader><DialogTitle>{editingId ? "Edit OPD Visit" : "New OPD Visit"}</DialogTitle></DialogHeader>
             <div className="grid grid-cols-2 gap-3">
-              <div>
-                <Label>PatientID *</Label>
-                <Select value={form.patient_id} onValueChange={onPatientIdSelect}>
-                  <SelectTrigger><SelectValue placeholder="Select PatientID" /></SelectTrigger>
-                  <SelectContent>{patientOptions.map((p) => <SelectItem key={p.patientId} value={p.patientId}>{p.patientId} - {p.name}</SelectItem>)}</SelectContent>
-                </Select>
+              <div className="col-span-2">
+                <Label>Patient (Name - Code) *</Label>
+                <Input
+                  list="opd-patient-options"
+                  value={patientLookup}
+                  onChange={(e) => onPatientLookupChange(e.target.value)}
+                  placeholder="Type patient name or patient code"
+                />
+                <datalist id="opd-patient-options">
+                  {patientOptions.map((p) => (
+                    <option key={p.patientId} value={getPatientOptionLabel(p)} />
+                  ))}
+                </datalist>
               </div>
               <div><Label>Token No</Label><Input value={form.token_no} onChange={(e) => setForm({ ...form, token_no: e.target.value })} placeholder="Auto if empty" /></div>
               <div className="col-span-2"><Label>Patient Name *</Label><Input value={form.patient_name} onChange={(e) => setForm({ ...form, patient_name: e.target.value })} /></div>
               <div><Label>Age</Label><Input type="number" value={form.age} onChange={(e) => setForm({ ...form, age: e.target.value })} /></div>
               <div><Label>Gender</Label><Select value={form.gender} onValueChange={(v) => setForm({ ...form, gender: v })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="Male">Male</SelectItem><SelectItem value="Female">Female</SelectItem><SelectItem value="Other">Other</SelectItem></SelectContent></Select></div>
-              <div className="col-span-2"><Label>Doctor Name *</Label><Input value={form.doctor_name} onChange={(e) => setForm({ ...form, doctor_name: e.target.value })} /></div>
-              <div><Label>Department</Label><Input value={form.department} onChange={(e) => setForm({ ...form, department: e.target.value })} /></div>
+              <div className="col-span-2">
+                <Label>Doctor Name *</Label>
+                <Input
+                  list="opd-doctor-options"
+                  value={form.doctor_name}
+                  onChange={(e) => setForm({ ...form, doctor_name: e.target.value })}
+                  placeholder="Type doctor name"
+                />
+                <datalist id="opd-doctor-options">
+                  {doctorOptions.map((name) => (
+                    <option key={name} value={name} />
+                  ))}
+                </datalist>
+              </div>
+              <div><Label>Location</Label><Input value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} /></div>
               <div><Label>Visit Date</Label><Input type="date" value={form.visit_date} onChange={(e) => setForm({ ...form, visit_date: e.target.value })} /></div>
-              <div><Label>Visit Time *</Label><Input value={form.visit_time} onChange={(e) => setForm({ ...form, visit_time: e.target.value })} placeholder="e.g. 10:30 AM" /></div>
+              <div>
+                <Label>Visit Time *</Label>
+                <Input
+                  value={form.visit_time}
+                  onFocus={() => {
+                    if (!form.visit_time.trim()) {
+                      setForm((f) => ({ ...f, visit_time: currentTimeCompact() }));
+                    }
+                  }}
+                  onChange={(e) => setForm({ ...form, visit_time: e.target.value })}
+                  placeholder="e.g. 10:30AM"
+                />
+              </div>
               <div><Label>Status</Label><Select value={form.status} onValueChange={(v: OPDVisit["status"]) => setForm({ ...form, status: v })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="Waiting">Waiting</SelectItem><SelectItem value="In Consultation">In Consultation</SelectItem><SelectItem value="Completed">Completed</SelectItem></SelectContent></Select></div>
             </div>
             <DialogFooter>
               <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
-              <Button onClick={handleSubmit}>{editingId ? "Update Visit" : "Add Visit"}</Button>
+              <Button onClick={() => void handleSubmit()} disabled={submitting}>{submitting ? "Saving..." : editingId ? "Update Visit" : "Add Visit"}</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
@@ -238,33 +358,49 @@ const OPD = () => {
 
       <Card>
         <CardContent className="p-0">
-          {filtered.length === 0 ? (
+          {loadingVisits ? (
+            <div className="flex items-center justify-center h-40 text-muted-foreground">Loading OPD visits...</div>
+          ) : filtered.length === 0 ? (
             <div className="flex items-center justify-center h-40 text-muted-foreground">No OPD visits found</div>
           ) : (
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>PatientID</TableHead>
+                  <TableHead>Patient Code</TableHead>
                   <TableHead>Token</TableHead>
                   <TableHead>Patient</TableHead>
                   <TableHead>Doctor</TableHead>
-                  <TableHead>Department</TableHead>
+                  <TableHead>Location</TableHead>
                   <TableHead>Date/Time</TableHead>
                   <TableHead>Status</TableHead>
-                  <TableHead className="w-10"></TableHead>
+                  <TableHead className="w-20"></TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {filtered.map((v) => (
                   <TableRow key={v.id}>
-                    <TableCell className="font-mono text-xs text-muted-foreground">{v.patient_id}</TableCell>
+                    <TableCell className="font-mono text-xs text-muted-foreground">{v.patient_code}</TableCell>
                     <TableCell>{v.token_no}</TableCell>
                     <TableCell>{v.patient_name}</TableCell>
                     <TableCell>{v.doctor_name}</TableCell>
-                    <TableCell>{v.department}</TableCell>
+                    <TableCell>{v.location}</TableCell>
                     <TableCell>{v.visit_date} · {v.visit_time}</TableCell>
                     <TableCell><Badge className={statusColor(v.status)}>{v.status}</Badge></TableCell>
-                    <TableCell><Button variant="ghost" size="icon" onClick={() => openEdit(v)}><Pencil className="h-4 w-4" /></Button></TableCell>
+                    <TableCell>
+                      <div className="flex items-center gap-1">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          title="Billing"
+                          onClick={() => navigate(`/billing?patient_code=${encodeURIComponent(v.patient_code)}`)}
+                        >
+                          <Receipt className="h-4 w-4" />
+                        </Button>
+                        <Button variant="ghost" size="icon" onClick={() => openEdit(v)} title="Edit">
+                          <Pencil className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>

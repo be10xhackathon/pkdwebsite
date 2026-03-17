@@ -1,4 +1,4 @@
-import { Dispatch, SetStateAction, useMemo, useState } from "react";
+import { Dispatch, SetStateAction, useEffect, useMemo, useState } from "react";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -21,132 +21,75 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Search, Plus, Clock, User, Stethoscope, CalendarDays, Pencil, Trash2 } from "lucide-react";
+import { Search, Plus, CalendarDays, Pencil, Trash2 } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
+import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 
 type AppointmentStatus = "Confirmed" | "Pending" | "Cancelled";
 
 interface Appointment {
   id: string;
-  patient_id: string;
+  patient_id?: string;
   patient_name: string;
   doctor_name: string;
-  department: string;
+  location: string;
   appointment_date: string;
   appointment_time: string;
   appointment_type: string;
   status: AppointmentStatus;
 }
 
-const STORAGE_KEY = "pkd_appointments_v1";
-const PATIENTS_STORAGE_KEY = "pkd_patients_v1";
 const appointmentTypes = ["Check-up", "Follow-up", "Consultation", "Lab Review", "Surgery Prep"];
 const departments = ["Cardiology", "Dermatology", "Orthopedics", "Neurology", "General Medicine", "Pediatrics", "Oncology"];
-const DOCTORS_STORAGE_KEY = "pkd_doctors_v1";
 const todayISO = () => new Date().toISOString().split("T")[0];
 const todayLabel = () => new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric", year: "numeric" }).format(new Date());
+const toDateInputValue = (value: string) => {
+  if (!value) return todayISO();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return todayISO();
+  return parsed.toISOString().split("T")[0];
+};
+const formatDateDdMmYyyy = (value: string) => {
+  const normalized = toDateInputValue(value);
+  const [yyyy, mm, dd] = normalized.split("-");
+  if (!yyyy || !mm || !dd) return value || "—";
+  return `${dd}-${mm}-${yyyy}`;
+};
 
 interface PatientLite {
   patientId: string;
-  patientCode?: string;
   name: string;
-  department: string;
+  location: string;
 }
 
-const defaultAppointments = (): Appointment[] => {
-  return [];
-};
+interface PatientApiRow {
+  id: string;
+  name: string;
+  location: string;
+}
 
-const loadPatients = (): PatientLite[] => {
-  try {
-    const raw = localStorage.getItem(PATIENTS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as Array<Partial<PatientLite>>;
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .map((p) => ({
-        patientId: (p.patientId || (p.patientCode ? p.patientCode.replace(/^PT-/, "PID-") : "")).trim(),
-        patientCode: p.patientCode,
-        name: (p.name || "").trim(),
-        department: (p.department || "").trim(),
-      }))
-      .filter((p) => p.patientId && p.name);
-  } catch {
-    return [];
-  }
-};
+interface DoctorApiRow {
+  name: string;
+}
 
-const loadAppointments = (patients: PatientLite[]): Appointment[] => {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return defaultAppointments();
-    const parsed = JSON.parse(raw) as Array<Partial<Appointment>>;
-    if (!Array.isArray(parsed)) return defaultAppointments();
-
-    const byId = new Map(patients.map((p) => [p.patientId, p]));
-    const byName = new Map(patients.map((p) => [p.name.toLowerCase(), p]));
-
-    const normalized = parsed
-      .map((a) => {
-        const record = {
-          id: (a.id || crypto.randomUUID()).trim(),
-          patient_id: (a.patient_id || "").trim(),
-          patient_name: (a.patient_name || "").trim(),
-          doctor_name: (a.doctor_name || "").trim(),
-          department: (a.department || "").trim(),
-          appointment_date: (a.appointment_date || todayISO()).trim(),
-          appointment_time: (a.appointment_time || "").trim(),
-          appointment_type: (a.appointment_type || "Consultation").trim(),
-          status: ((a.status as AppointmentStatus) || "Pending"),
-        } as Appointment;
-
-        let linkedPatient = record.patient_id ? byId.get(record.patient_id) : undefined;
-        if (!linkedPatient && record.patient_name) {
-          linkedPatient = byName.get(record.patient_name.toLowerCase());
-        }
-        if (!linkedPatient) return null;
-
-        return {
-          ...record,
-          patient_id: linkedPatient.patientId,
-          patient_name: linkedPatient.name,
-          department: record.department || linkedPatient.department,
-        } as Appointment;
-      })
-      .filter((a): a is Appointment => a !== null);
-
-    if (normalized.length !== parsed.length) {
-      saveAppointments(normalized);
-      toast({
-        title: "Appointments synchronized",
-        description: `${parsed.length - normalized.length} mismatching record(s) removed.`,
-      });
-    }
-
-    return normalized;
-  } catch {
-    return defaultAppointments();
-  }
-};
-
-const saveAppointments = (appointments: Appointment[]) => {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(appointments));
-};
+interface AppointmentApiRow {
+  id: string;
+  patient_id?: string;
+  patient_name: string;
+  doctor_name: string;
+  location: string;
+  appointment_date: string;
+  appointment_time: string;
+  appointment_type: string;
+  status: AppointmentStatus;
+}
+interface AppointmentApiResponse {
+  rows?: AppointmentApiRow[];
+}
 
 const uniqueNonEmpty = (values: string[]) =>
   [...new Set(values.map((v) => v.trim()).filter(Boolean))];
-
-const loadDoctorNamesFromDoctorsDb = () => {
-  try {
-    const raw = localStorage.getItem(DOCTORS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as Array<{ name?: string }>;
-    if (!Array.isArray(parsed)) return [];
-    return uniqueNonEmpty(parsed.map((p) => p.name ?? ""));
-  } catch {
-    return [];
-  }
-};
 
 const statusColor = (status: string) => {
   switch (status) {
@@ -158,8 +101,13 @@ const statusColor = (status: string) => {
 };
 
 const Appointments = () => {
-  const [patients] = useState<PatientLite[]>(loadPatients);
-  const [appointments, setAppointments] = useState<Appointment[]>(() => loadAppointments(patients));
+  const [patients, setPatients] = useState<PatientLite[]>([]);
+  const [doctorOptions, setDoctorOptions] = useState<string[]>([]);
+  const [locationOptions, setLocationOptions] = useState<string[]>([]);
+  const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [loadingAppointments, setLoadingAppointments] = useState(true);
+  const [referencesLoaded, setReferencesLoaded] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | AppointmentStatus>("all");
   const [open, setOpen] = useState(false);
@@ -169,19 +117,106 @@ const Appointments = () => {
     patient_id: "",
     patient_name: "",
     doctor_name: "",
-    department: "",
+    location: "",
     date: todayISO(),
     time: "",
     type: "",
     status: "Pending" as AppointmentStatus,
   });
 
+  const patientByName = useMemo(() => new Map(patients.map((p) => [p.name.toLowerCase(), p])), [patients]);
+
+  const loadReferenceDataFromDb = async () => {
+    const [patientResult, doctorResult] = await Promise.allSettled([
+      apiGet<PatientApiRow[]>("/patients"),
+      apiGet<DoctorApiRow[]>("/doctors"),
+    ]);
+
+    if (patientResult.status === "rejected") {
+      toast({
+        title: "Failed to load patients",
+        description: patientResult.reason?.message || "Unable to load patients",
+        variant: "destructive",
+      });
+    } else {
+      const loadedPatients = (patientResult.value || [])
+        .map((p) => ({
+          patientId: p.id,
+          name: (p.name || "").trim(),
+          location: (p.location || "").trim(),
+        }))
+        .filter((p) => p.patientId && p.name);
+      setPatients(
+        loadedPatients
+      );
+      setLocationOptions(uniqueNonEmpty(loadedPatients.map((p) => p.location)));
+    }
+
+    if (doctorResult.status === "rejected") {
+      toast({
+        title: "Failed to load doctors",
+        description: doctorResult.reason?.message || "Unable to load doctors",
+        variant: "destructive",
+      });
+    } else {
+      setDoctorOptions(uniqueNonEmpty((doctorResult.value || []).map((d) => d.name || "")));
+    }
+
+    setReferencesLoaded(true);
+  };
+
+  const loadAppointmentsFromDb = async () => {
+    setLoadingAppointments(true);
+    let data: AppointmentApiRow[] = [];
+    try {
+      const raw = await apiGet<AppointmentApiRow[] | AppointmentApiResponse>("/appointments");
+      data = Array.isArray(raw) ? raw : raw?.rows || [];
+    } catch {
+      setAppointments([]);
+      setLocationOptions([]);
+      toast({
+        title: "Failed to load appointments",
+        description: "Check MySQL API setup and appointments table.",
+        variant: "destructive",
+      });
+      setLoadingAppointments(false);
+      return;
+    }
+
+    const mapped = (data || []).map((a) => {
+      const linkedPatient = patientByName.get((a.patient_name || "").toLowerCase());
+      return {
+        id: a.id,
+        patient_id: a.patient_id || linkedPatient?.patientId || "",
+        patient_name: a.patient_name || "",
+        doctor_name: a.doctor_name || "",
+        location: a.location || linkedPatient?.location || "",
+        appointment_date: toDateInputValue(a.appointment_date || todayISO()),
+        appointment_time: a.appointment_time || "",
+        appointment_type: a.appointment_type || "Consultation",
+        status: ((a.status as AppointmentStatus) || "Pending"),
+      } as Appointment;
+    });
+
+    setAppointments(mapped);
+    setLoadingAppointments(false);
+  };
+
+  useEffect(() => {
+    void loadReferenceDataFromDb();
+  }, []);
+
+  useEffect(() => {
+    if (!referencesLoaded) return;
+    void loadAppointmentsFromDb();
+  }, [referencesLoaded]);
+
   const filtered = appointments.filter((a) => {
     const q = search.toLowerCase();
     const matchesSearch =
       a.patient_name.toLowerCase().includes(q) ||
       a.doctor_name.toLowerCase().includes(q) ||
-      a.department.toLowerCase().includes(q) ||
+      a.location.toLowerCase().includes(q) ||
       a.appointment_type.toLowerCase().includes(q) ||
       a.status.toLowerCase().includes(q);
     const matchesStatus = statusFilter === "all" || a.status === statusFilter;
@@ -195,24 +230,19 @@ const Appointments = () => {
     return { total: appointments.length, confirmed, pending, cancelled };
   }, [appointments]);
 
-  const patientOptions = useMemo(
-    () => patients,
-    [patients]
-  );
-  const doctorOptions = useMemo(
-    () => loadDoctorNamesFromDoctorsDb(),
-    [open, editOpen, appointments.length]
-  );
+  const patientOptions = useMemo(() => patients, [patients]);
 
   const validate = () => {
-    if (!form.patient_id || !form.patient_name.trim() || !form.doctor_name.trim() || !form.department || !form.date || !form.time || !form.type) {
+    if (!form.patient_name.trim() || !form.doctor_name.trim() || !form.location || !form.date || !form.time || !form.type) {
       toast({ title: "Missing fields", description: "Please fill all required appointment details.", variant: "destructive" });
       return false;
     }
-    if (!patients.some((p) => p.patientId === form.patient_id)) {
-      toast({ title: "Invalid PatientID", description: "PatientID not found in Patients DB.", variant: "destructive" });
+    const selectedPatient = patientByName.get(form.patient_name.trim().toLowerCase());
+    if (!selectedPatient) {
+      toast({ title: "Invalid patient", description: "Patient name not found in Patients DB.", variant: "destructive" });
       return false;
     }
+    setForm((f) => ({ ...f, patient_id: selectedPatient.patientId, location: selectedPatient.location || f.location }));
     const doctorValid = doctorOptions.some((d) => d.toLowerCase() === form.doctor_name.trim().toLowerCase());
     if (!doctorValid) {
       toast({ title: "Error", description: "Doctor's name is invalid. Please retry.", variant: "destructive" });
@@ -226,7 +256,7 @@ const Appointments = () => {
       patient_id: "",
       patient_name: "",
       doctor_name: "",
-      department: "",
+      location: "",
       date: todayISO(),
       time: "",
       type: "",
@@ -234,27 +264,32 @@ const Appointments = () => {
     });
   };
 
-  const handleAddAppointment = () => {
+  const handleAddAppointment = async () => {
     if (!validate()) return;
-    const next = [
-      {
-        id: crypto.randomUUID(),
-        patient_id: form.patient_id,
+    setSubmitting(true);
+    const selectedPatient = patientByName.get(form.patient_name.trim().toLowerCase());
+    try {
+      await apiPost("/appointments", {
+        patient_id: selectedPatient?.patientId || null,
         patient_name: form.patient_name.trim(),
         doctor_name: form.doctor_name.trim(),
-        department: form.department,
+        location: form.location,
         appointment_date: form.date,
         appointment_time: form.time.trim().toUpperCase(),
         appointment_type: form.type,
         status: form.status,
-      },
-      ...appointments,
-    ];
-    setAppointments(next);
-    saveAppointments(next);
+      });
+    } catch (error: any) {
+      setSubmitting(false);
+      toast({ title: "Failed to add appointment", description: error.message, variant: "destructive" });
+      return;
+    }
+
+    await loadAppointmentsFromDb();
+    setSubmitting(false);
     setOpen(false);
     resetForm();
-    toast({ title: "Appointment added", description: "Appointment saved." });
+    toast({ title: "Appointment added", description: "Appointment saved to DB." });
   };
 
   const openEditDialog = (appointment: Appointment) => {
@@ -263,8 +298,8 @@ const Appointments = () => {
       patient_name: appointment.patient_name,
       patient_id: appointment.patient_id,
       doctor_name: appointment.doctor_name,
-      department: appointment.department,
-      date: appointment.appointment_date,
+      location: appointment.location,
+      date: toDateInputValue(appointment.appointment_date),
       time: appointment.appointment_time,
       type: appointment.appointment_type,
       status: appointment.status,
@@ -272,35 +307,41 @@ const Appointments = () => {
     setEditOpen(true);
   };
 
-  const handleEditAppointment = () => {
+  const handleEditAppointment = async () => {
     if (!editingId || !validate()) return;
-    const next = appointments.map((a) =>
-      a.id === editingId
-        ? {
-            ...a,
-            patient_name: form.patient_name.trim(),
-            patient_id: form.patient_id,
-            doctor_name: form.doctor_name.trim(),
-            department: form.department,
-            appointment_date: form.date,
-            appointment_time: form.time.trim().toUpperCase(),
-            appointment_type: form.type,
-            status: form.status,
-          }
-        : a
-    );
-    setAppointments(next);
-    saveAppointments(next);
+    setSubmitting(true);
+    try {
+      await apiPut(`/appointments/${editingId}`, {
+        patient_name: form.patient_name.trim(),
+        doctor_name: form.doctor_name.trim(),
+        location: form.location,
+        appointment_date: form.date,
+        appointment_time: form.time.trim().toUpperCase(),
+        appointment_type: form.type,
+        status: form.status,
+      });
+    } catch (error: any) {
+      setSubmitting(false);
+      toast({ title: "Failed to update appointment", description: error.message, variant: "destructive" });
+      return;
+    }
+
+    await loadAppointmentsFromDb();
+    setSubmitting(false);
     setEditOpen(false);
     setEditingId(null);
-    toast({ title: "Appointment updated", description: "Changes saved successfully." });
+    toast({ title: "Appointment updated", description: "Changes saved to DB." });
   };
 
-  const handleDelete = (id: string) => {
-    const next = appointments.filter((a) => a.id !== id);
-    setAppointments(next);
-    saveAppointments(next);
-    toast({ title: "Appointment removed", description: "Appointment deleted." });
+  const handleDelete = async (id: string) => {
+    try {
+      await apiDelete(`/appointments/${id}`);
+    } catch (error: any) {
+      toast({ title: "Failed to delete appointment", description: error.message, variant: "destructive" });
+      return;
+    }
+    await loadAppointmentsFromDb();
+    toast({ title: "Appointment removed", description: "Appointment deleted from DB." });
   };
 
   return (
@@ -312,7 +353,6 @@ const Appointments = () => {
           <Card className="border-none shadow-sm"><CardContent className="p-4"><p className="text-xs text-muted-foreground">Pending</p><p className="text-xl font-semibold text-warning">{summary.pending}</p></CardContent></Card>
           <Card className="border-none shadow-sm"><CardContent className="p-4"><p className="text-xs text-muted-foreground">Cancelled</p><p className="text-xl font-semibold text-destructive">{summary.cancelled}</p></CardContent></Card>
         </div>
-
         <div className="flex flex-col sm:flex-row gap-3 justify-between">
           <div className="flex flex-col sm:flex-row gap-3">
             <div className="relative">
@@ -335,17 +375,20 @@ const Appointments = () => {
                 <Button size="sm"><Plus className="mr-2 h-4 w-4" /> New Appointment</Button>
               </DialogTrigger>
               <DialogContent className="sm:max-w-lg">
-              <DialogHeader><DialogTitle>Add New Appointment</DialogTitle></DialogHeader>
+                <DialogHeader><DialogTitle>Add New Appointment</DialogTitle></DialogHeader>
               <AppointmentForm
                 form={form}
                 setForm={setForm}
                 patientOptions={patientOptions}
                 doctorOptions={doctorOptions}
-                mode="add"
+                locationOptions={locationOptions}
+                includeWebAppointment={false}
               />
                 <DialogFooter className="gap-2 justify-end">
                   <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
-                  <Button onClick={handleAddAppointment}>Add Appointment</Button>
+                  <Button onClick={handleAddAppointment} disabled={submitting}>
+                    {submitting ? "Saving..." : "Add Appointment"}
+                  </Button>
                 </DialogFooter>
               </DialogContent>
             </Dialog>
@@ -360,16 +403,25 @@ const Appointments = () => {
               setForm={setForm}
               patientOptions={patientOptions}
               doctorOptions={doctorOptions}
-              mode="edit"
+              locationOptions={locationOptions}
+              includeWebAppointment={true}
             />
             <DialogFooter className="gap-2 justify-end">
               <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
-              <Button onClick={handleEditAppointment}>Save Changes</Button>
+              <Button onClick={handleEditAppointment} disabled={submitting}>
+                {submitting ? "Saving..." : "Save Changes"}
+              </Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
 
-        {filtered.length === 0 ? (
+        {loadingAppointments ? (
+          <Card className="border-none shadow-sm">
+            <CardContent className="p-8 text-center">
+              <p className="text-sm font-medium">Loading appointments...</p>
+            </CardContent>
+          </Card>
+        ) : filtered.length === 0 ? (
           <Card className="border-none shadow-sm">
             <CardContent className="p-8 text-center">
               <CalendarDays className="h-6 w-6 mx-auto text-muted-foreground mb-2" />
@@ -378,42 +430,53 @@ const Appointments = () => {
             </CardContent>
           </Card>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {filtered.map((apt) => (
-              <Card key={apt.id} className="border-none shadow-sm hover:shadow-md transition-shadow">
-                <CardContent className="p-5">
-                  <div className="flex justify-between items-start mb-3">
-                    <div className="flex items-center gap-2">
-                      <Badge variant="outline" className={`text-xs ${statusColor(apt.status)}`}>{apt.status}</Badge>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <Badge variant="secondary" className="text-xs">{apt.appointment_type}</Badge>
-                      <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEditDialog(apt)}>
-                        <Pencil className="h-3.5 w-3.5" />
-                      </Button>
-                      <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => handleDelete(apt.id)}>
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
-                    </div>
-                  </div>
-                  <div className="space-y-2">
-                    <div className="flex items-center gap-2">
-                      <User className="h-4 w-4 text-muted-foreground" />
-                      <span className="text-sm font-medium">{apt.patient_name}</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <Stethoscope className="h-4 w-4 text-muted-foreground" />
-                      <span className="text-sm text-muted-foreground">{apt.doctor_name} - {apt.department}</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <Clock className="h-4 w-4 text-muted-foreground" />
-                      <span className="text-sm text-muted-foreground">{apt.patient_id} · {apt.appointment_date} at {apt.appointment_time}</span>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            ))}
-          </div>
+          <Card className="border-none shadow-sm">
+            <CardContent className="p-0">
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[900px] text-sm">
+                  <thead>
+                    <tr className="border-b bg-muted/40 text-left">
+                      <th className="px-4 py-3 font-medium">Patient Name</th>
+                      <th className="px-4 py-3 font-medium">Doctor Name</th>
+                      <th className="px-4 py-3 font-medium">Appointment Type</th>
+                      <th className="px-4 py-3 font-medium">Date</th>
+                      <th className="px-4 py-3 font-medium">Time</th>
+                      <th className="px-4 py-3 font-medium">Location</th>
+                      <th className="px-4 py-3 font-medium">Status</th>
+                      <th className="px-4 py-3 font-medium text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filtered.map((apt) => (
+                      <tr key={apt.id} className="border-b last:border-b-0 hover:bg-muted/20">
+                        <td className="px-4 py-3 font-medium">{apt.patient_name || "—"}</td>
+                        <td className="px-4 py-3">{apt.doctor_name || "—"}</td>
+                        <td className="px-4 py-3">
+                          <Badge variant="secondary" className="text-xs">{apt.appointment_type}</Badge>
+                        </td>
+                        <td className="px-4 py-3">{formatDateDdMmYyyy(apt.appointment_date)}</td>
+                        <td className="px-4 py-3">{apt.appointment_time}</td>
+                        <td className="px-4 py-3">{apt.location || "—"}</td>
+                        <td className="px-4 py-3">
+                          <Badge variant="outline" className={`text-xs ${statusColor(apt.status)}`}>{apt.status}</Badge>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex items-center justify-end gap-1">
+                            <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEditDialog(apt)}>
+                              <Pencil className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => void handleDelete(apt.id)}>
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </CardContent>
+          </Card>
         )}
       </div>
     </DashboardLayout>
@@ -425,14 +488,14 @@ const AppointmentForm = ({
   setForm,
   patientOptions,
   doctorOptions,
-  mode,
+  locationOptions,
+  includeWebAppointment,
 }: {
-  mode: "add" | "edit";
   form: {
     patient_id: string;
     patient_name: string;
     doctor_name: string;
-    department: string;
+    location: string;
     date: string;
     time: string;
     type: string;
@@ -440,48 +503,46 @@ const AppointmentForm = ({
   };
   patientOptions: PatientLite[];
   doctorOptions: string[];
+  locationOptions: string[];
+  includeWebAppointment: boolean;
   setForm: Dispatch<SetStateAction<{
     patient_id: string;
     patient_name: string;
     doctor_name: string;
-    department: string;
+    location: string;
     date: string;
     time: string;
     type: string;
     status: AppointmentStatus;
   }>>;
 }) => (
+  ((typeOptions) => (
   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 py-2">
     <div className="space-y-1.5 sm:col-span-2">
       <Label>Patient Name</Label>
-      <Select
-        value={form.patient_id}
-        onValueChange={(value) => {
-          const selected = patientOptions.find((p) => p.patientId === value);
-          if (!selected) return;
+      <Input
+        list="patient-name-options"
+        value={form.patient_name}
+        onChange={(e) => {
+          const typedName = e.target.value;
+          const selected = patientOptions.find(
+            (p) => p.name.toLowerCase() === typedName.trim().toLowerCase()
+          );
           setForm((f) => ({
             ...f,
-            patient_id: selected.patientId,
-            patient_name: selected.name,
-            department: f.department || selected.department,
+            patient_name: typedName,
+            patient_id: selected?.patientId || "",
+            location: selected?.location || f.location,
           }));
         }}
-      >
-        <SelectTrigger><SelectValue placeholder="Select patient" /></SelectTrigger>
-        <SelectContent>
-          {patientOptions.map((p) => (
-            <SelectItem key={p.patientId} value={p.patientId}>
-              {p.name}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+        placeholder="Type patient name"
+      />
+      <datalist id="patient-name-options">
+        {patientOptions.map((p) => (
+          <option key={p.patientId} value={p.name} />
+        ))}
+      </datalist>
     </div>
-    {mode === "add" ? (
-      <></>
-    ) : (
-      <></>
-    )}
     <div className="space-y-1.5">
       <Label>Doctor Name</Label>
       <Input
@@ -497,22 +558,25 @@ const AppointmentForm = ({
       </datalist>
     </div>
     <div className="space-y-1.5">
-      <Label>Department</Label>
-      <Select value={form.department} onValueChange={(value) => setForm((f) => ({ ...f, department: value }))}>
-        <SelectTrigger><SelectValue placeholder="Select department" /></SelectTrigger>
-        <SelectContent>
-          {departments.map((dept) => (
-            <SelectItem key={dept} value={dept}>{dept}</SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <Label>Location</Label>
+      <Input
+        list="location-options"
+        value={form.location}
+        onChange={(e) => setForm((f) => ({ ...f, location: e.target.value }))}
+        placeholder="Type location"
+      />
+      <datalist id="location-options">
+        {locationOptions.map((loc) => (
+          <option key={loc} value={loc} />
+        ))}
+      </datalist>
     </div>
     <div className="space-y-1.5">
       <Label>Appointment Type</Label>
       <Select value={form.type} onValueChange={(value) => setForm((f) => ({ ...f, type: value }))}>
         <SelectTrigger><SelectValue placeholder="Select type" /></SelectTrigger>
         <SelectContent>
-          {appointmentTypes.map((type) => (
+          {typeOptions.map((type) => (
             <SelectItem key={type} value={type}>{type}</SelectItem>
           ))}
         </SelectContent>
@@ -538,6 +602,7 @@ const AppointmentForm = ({
       </Select>
     </div>
   </div>
+  ))(includeWebAppointment ? ["Web Appointment", ...appointmentTypes] : appointmentTypes)
 );
 
 export default Appointments;

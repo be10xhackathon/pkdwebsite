@@ -1,0 +1,1114 @@
+import dotenv from "dotenv";
+import express from "express";
+import cors from "cors";
+import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { pool, query } from "./db.js";
+
+dotenv.config({ path: fileURLToPath(new URL("./.env", import.meta.url)) });
+
+const app = express();
+const port = Number.parseInt(process.env.API_PORT || "3001", 10);
+
+app.use(cors());
+app.use(express.json());
+
+const toNullableText = (value) => {
+  if (value === undefined || value === null) return null;
+  const text = String(value).trim();
+  return text.length ? text : null;
+};
+
+const hasColumn = async (tableName, columnName) => {
+  const rows = await query(
+    `SELECT 1
+     FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE()
+       AND TABLE_NAME = ?
+       AND COLUMN_NAME = ?
+     LIMIT 1`,
+    [tableName, columnName]
+  );
+  return rows.length > 0;
+};
+
+const ensureColumn = async (tableName, columnName, columnDefinition) => {
+  const exists = await hasColumn(tableName, columnName);
+  if (!exists) {
+    await query(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${columnDefinition}`);
+  }
+};
+
+const hasForeignKey = async (tableName, columnName, referencedTable, referencedColumn) => {
+  const rows = await query(
+    `SELECT 1
+     FROM information_schema.KEY_COLUMN_USAGE
+     WHERE TABLE_SCHEMA = DATABASE()
+       AND TABLE_NAME = ?
+       AND COLUMN_NAME = ?
+       AND REFERENCED_TABLE_NAME = ?
+       AND REFERENCED_COLUMN_NAME = ?
+     LIMIT 1`,
+    [tableName, columnName, referencedTable, referencedColumn]
+  );
+  return rows.length > 0;
+};
+
+const resolvePatientCodeFromPayload = async (payload = {}) => {
+  const directCode = toNullableText(payload.patient_code);
+  if (directCode) return directCode;
+
+  const patientId = toNullableText(payload.patient_id);
+  if (patientId) {
+    const byId = await query(`SELECT patient_code FROM patients WHERE id = ? LIMIT 1`, [patientId]);
+    if (byId.length && byId[0].patient_code) return byId[0].patient_code;
+  }
+
+  const patientName = toNullableText(payload.patient_name);
+  const location = toNullableText(payload.location);
+  if (patientName && location) {
+    const byName = await query(
+      `SELECT patient_code
+       FROM patients
+       WHERE LOWER(name) = LOWER(?) AND LOWER(location) = LOWER(?)
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [patientName, location]
+    );
+    if (byName.length && byName[0].patient_code) return byName[0].patient_code;
+  }
+
+  return null;
+};
+
+const ensureSchema = async () => {
+  await query(`
+    CREATE TABLE IF NOT EXISTS patients (
+      id VARCHAR(36) PRIMARY KEY,
+      patient_code VARCHAR(32) NOT NULL UNIQUE,
+      name VARCHAR(191) NOT NULL,
+      age INT NOT NULL,
+      gender ENUM('Male','Female','Other') NOT NULL DEFAULT 'Male',
+      mobile VARCHAR(20) NULL UNIQUE,
+      location VARCHAR(191) NOT NULL,
+      status ENUM('Admitted','Outpatient','Discharged') NOT NULL DEFAULT 'Outpatient',
+      registered_date DATE NOT NULL,
+      initials VARCHAR(8) NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    )
+  `);
+
+  await query(`
+    CREATE TABLE IF NOT EXISTS doctors (
+      id VARCHAR(36) PRIMARY KEY,
+      name VARCHAR(191) NOT NULL UNIQUE,
+      specialty VARCHAR(191) NOT NULL,
+      department VARCHAR(191) NOT NULL,
+      mobile VARCHAR(20) NULL,
+      email VARCHAR(191) NULL,
+      patients INT NOT NULL DEFAULT 0,
+      rating DECIMAL(3,1) NOT NULL DEFAULT 0,
+      status ENUM('Available','In Surgery','On Leave') NOT NULL DEFAULT 'Available',
+      initials VARCHAR(8) NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    )
+  `);
+
+  await query(`
+    CREATE TABLE IF NOT EXISTS appointments (
+      id VARCHAR(36) PRIMARY KEY,
+      patient_id VARCHAR(36) NULL,
+      patient_name VARCHAR(191) NOT NULL,
+      doctor_name VARCHAR(191) NOT NULL,
+      location VARCHAR(191) NOT NULL,
+      appointment_date DATE NOT NULL,
+      appointment_time VARCHAR(32) NOT NULL,
+      appointment_type VARCHAR(100) NOT NULL,
+      status ENUM('Confirmed','Pending','Cancelled') NOT NULL DEFAULT 'Pending',
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      INDEX idx_appointments_date (appointment_date),
+      INDEX idx_appointments_patient_id (patient_id),
+      CONSTRAINT fk_appointments_patient
+        FOREIGN KEY (patient_id) REFERENCES patients(id)
+        ON DELETE SET NULL
+    )
+  `);
+
+  // Remove mismatching appointments for whichever linkage column exists.
+  const appointmentsHasPatientId = await hasColumn("appointments", "patient_id");
+  const appointmentsHasPatientCode = await hasColumn("appointments", "patient_code");
+  if (appointmentsHasPatientId) {
+    await query(`
+      DELETE a
+      FROM appointments a
+      LEFT JOIN patients p ON p.id = a.patient_id
+      WHERE a.patient_id IS NOT NULL AND p.id IS NULL
+    `);
+  } else if (appointmentsHasPatientCode) {
+    await query(`
+      DELETE a
+      FROM appointments a
+      LEFT JOIN patients p ON p.patient_code = a.patient_code
+      WHERE a.patient_code IS NOT NULL AND p.patient_code IS NULL
+    `);
+  }
+
+  await query(`
+    CREATE TABLE IF NOT EXISTS ipd_admissions (
+      id VARCHAR(36) PRIMARY KEY,
+      patient_code VARCHAR(32) NULL,
+      patient_id VARCHAR(36) NOT NULL,
+      patient_name VARCHAR(191) NOT NULL,
+      age INT NOT NULL,
+      gender ENUM('Male','Female','Other') NOT NULL DEFAULT 'Male',
+      contact VARCHAR(20) NULL,
+      ward VARCHAR(50) NOT NULL DEFAULT 'General',
+      bed_number VARCHAR(50) NULL,
+      diagnosis VARCHAR(255) NULL,
+      treating_doctor VARCHAR(191) NOT NULL,
+      location VARCHAR(191) NOT NULL,
+      admission_date DATE NOT NULL,
+      expected_discharge DATE NULL,
+      status ENUM('Admitted','Critical','Discharged') NOT NULL DEFAULT 'Admitted',
+      notes TEXT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      INDEX idx_ipd_admissions_patient_id (patient_id),
+      INDEX idx_ipd_admissions_admission_date (admission_date)
+    )
+  `);
+
+  // Reconcile legacy/non-standard ipd_admissions schemas.
+  await ensureColumn("ipd_admissions", "patient_id", "VARCHAR(36) NULL");
+  await ensureColumn("ipd_admissions", "patient_code", "VARCHAR(32) NULL");
+  await ensureColumn("ipd_admissions", "patient_name", "VARCHAR(191) NULL");
+  await ensureColumn("ipd_admissions", "age", "INT NOT NULL DEFAULT 0");
+  await ensureColumn("ipd_admissions", "gender", "VARCHAR(20) NOT NULL DEFAULT 'Male'");
+  await ensureColumn("ipd_admissions", "contact", "VARCHAR(20) NULL");
+  await ensureColumn("ipd_admissions", "ward", "VARCHAR(50) NOT NULL DEFAULT 'General'");
+  await ensureColumn("ipd_admissions", "bed_number", "VARCHAR(50) NULL");
+  await ensureColumn("ipd_admissions", "diagnosis", "VARCHAR(255) NULL");
+  await ensureColumn("ipd_admissions", "treating_doctor", "VARCHAR(191) NULL");
+  await ensureColumn("ipd_admissions", "location", "VARCHAR(191) NULL");
+  await ensureColumn("ipd_admissions", "admission_date", "DATE NULL");
+  await ensureColumn("ipd_admissions", "expected_discharge", "DATE NULL");
+  await ensureColumn("ipd_admissions", "status", "VARCHAR(30) NOT NULL DEFAULT 'Admitted'");
+  await ensureColumn("ipd_admissions", "notes", "TEXT NULL");
+
+  const ipdHasPatientId = await hasColumn("ipd_admissions", "patient_id");
+  const ipdHasPatientCode = await hasColumn("ipd_admissions", "patient_code");
+
+  if (ipdHasPatientCode && ipdHasPatientId) {
+    await query(`
+      UPDATE ipd_admissions i
+      INNER JOIN patients p ON p.id = i.patient_id
+      SET i.patient_code = p.patient_code
+      WHERE (i.patient_code IS NULL OR i.patient_code = '')
+    `);
+  }
+
+  if (ipdHasPatientCode) {
+    await query(`
+      DELETE i
+      FROM ipd_admissions i
+      LEFT JOIN patients p ON p.patient_code = i.patient_code
+      WHERE i.patient_code IS NOT NULL AND i.patient_code <> '' AND p.patient_code IS NULL
+    `);
+  } else if (ipdHasPatientId) {
+    await query(`
+      DELETE i
+      FROM ipd_admissions i
+      LEFT JOIN patients p ON p.id = i.patient_id
+      WHERE i.patient_id IS NOT NULL AND p.id IS NULL
+    `);
+  }
+
+  await query(`
+    CREATE TABLE IF NOT EXISTS opd_visits (
+      id VARCHAR(36) PRIMARY KEY,
+      patient_code VARCHAR(32) NOT NULL,
+      patient_id VARCHAR(36) NULL,
+      patient_name VARCHAR(191) NOT NULL,
+      age INT NOT NULL,
+      gender ENUM('Male','Female','Other') NOT NULL DEFAULT 'Male',
+      doctor_name VARCHAR(191) NOT NULL,
+      location VARCHAR(191) NOT NULL,
+      visit_date DATE NOT NULL,
+      visit_time VARCHAR(32) NOT NULL,
+      token_no VARCHAR(32) NULL,
+      status ENUM('Waiting','In Consultation','Completed') NOT NULL DEFAULT 'Waiting',
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      INDEX idx_opd_visits_patient_code (patient_code),
+      INDEX idx_opd_visits_visit_date (visit_date),
+      CONSTRAINT fk_opd_visits_patient_code
+        FOREIGN KEY (patient_code) REFERENCES patients(patient_code)
+        ON DELETE CASCADE ON UPDATE CASCADE
+    )
+  `);
+
+  await query(`
+    CREATE TABLE IF NOT EXISTS services (
+      service_id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      service_code VARCHAR(30) NOT NULL UNIQUE,
+      service_name VARCHAR(191) NOT NULL,
+      department VARCHAR(191) NOT NULL,
+      category VARCHAR(100) NULL,
+      description TEXT NULL,
+      fee_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+      duration_minutes INT NULL,
+      status ENUM('Active','Inactive') NOT NULL DEFAULT 'Active',
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    )
+  `);
+
+  await ensureColumn("opd_visits", "patient_code", "VARCHAR(32) NULL");
+  await ensureColumn("opd_visits", "patient_id", "VARCHAR(36) NULL");
+  await ensureColumn("opd_visits", "patient_name", "VARCHAR(191) NULL");
+  await ensureColumn("opd_visits", "age", "INT NOT NULL DEFAULT 0");
+  await ensureColumn("opd_visits", "gender", "VARCHAR(20) NOT NULL DEFAULT 'Male'");
+  await ensureColumn("opd_visits", "doctor_name", "VARCHAR(191) NULL");
+  await ensureColumn("opd_visits", "location", "VARCHAR(191) NULL");
+  await ensureColumn("opd_visits", "visit_date", "DATE NULL");
+  await ensureColumn("opd_visits", "visit_time", "VARCHAR(32) NULL");
+  await ensureColumn("opd_visits", "token_no", "VARCHAR(32) NULL");
+  await ensureColumn("opd_visits", "status", "VARCHAR(30) NOT NULL DEFAULT 'Waiting'");
+
+  const opdHasPatientCode = await hasColumn("opd_visits", "patient_code");
+  const opdHasPatientId = await hasColumn("opd_visits", "patient_id");
+  if (opdHasPatientCode && opdHasPatientId) {
+    await query(`
+      UPDATE opd_visits o
+      INNER JOIN patients p ON p.id = o.patient_id
+      SET o.patient_code = p.patient_code
+      WHERE (o.patient_code IS NULL OR o.patient_code = '')
+    `);
+  }
+
+  if (opdHasPatientCode) {
+    await query(`
+      DELETE o
+      FROM opd_visits o
+      LEFT JOIN patients p ON p.patient_code = o.patient_code
+      WHERE o.patient_code IS NOT NULL AND o.patient_code <> '' AND p.patient_code IS NULL
+    `);
+  }
+
+  const fkExists = await hasForeignKey("opd_visits", "patient_code", "patients", "patient_code");
+  if (!fkExists) {
+    try {
+      await query(`
+        ALTER TABLE opd_visits
+        ADD CONSTRAINT fk_opd_visits_patient_code
+        FOREIGN KEY (patient_code) REFERENCES patients(patient_code)
+        ON DELETE CASCADE ON UPDATE CASCADE
+      `);
+    } catch (error) {
+      console.warn("Could not add fk_opd_visits_patient_code:", error?.message || error);
+    }
+  }
+};
+
+const recalculateDoctorPatientCounts = async () => {
+  const hasPatientName = await hasColumn("appointments", "patient_name");
+  const hasPatientCode = await hasColumn("appointments", "patient_code");
+  const distinctPatientExpr = hasPatientName ? "patient_name" : hasPatientCode ? "patient_code" : "id";
+
+  const counts = await query(`
+    SELECT doctor_name, COUNT(DISTINCT ${distinctPatientExpr}) AS patient_count
+    FROM appointments
+    GROUP BY doctor_name
+  `);
+
+  await query(`UPDATE doctors SET patients = 0`);
+  for (const row of counts) {
+    await query(`UPDATE doctors SET patients = ? WHERE name = ?`, [row.patient_count || 0, row.doctor_name]);
+  }
+};
+
+app.post("/api/medical-chat", async (req, res) => {
+  try {
+    const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
+    const openAiKey = process.env.OPENAI_API_KEY;
+
+    if (!openAiKey) {
+      return res.json({
+        content:
+          "AI backend is not configured. Set OPENAI_API_KEY in server/.env to enable chatbot responses.",
+      });
+    }
+
+    const response = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${openAiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: process.env.OPENAI_MODEL || "gpt-4o-mini",
+        messages: [
+          {
+            role: "system",
+            content:
+              "You are a concise hospital assistant. Provide safe, general guidance and advise consulting a doctor for diagnosis.",
+          },
+          ...messages,
+        ],
+        temperature: 0.4,
+      }),
+    });
+
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      return res.status(500).json({
+        message: payload?.error?.message || "Failed to fetch AI response.",
+      });
+    }
+
+    const content = payload?.choices?.[0]?.message?.content || "No response.";
+    return res.json({ content });
+  } catch (error) {
+    return res.status(500).json({ message: error.message });
+  }
+});
+
+app.get("/api/health", async (_req, res) => {
+  try {
+    await query("SELECT 1");
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: error.message });
+  }
+});
+
+app.get("/api/services", async (_req, res) => {
+  try {
+    const rows = await query(`
+      SELECT service_id, service_code, service_name, category, fee_amount, created_at, updated_at
+      FROM services
+      ORDER BY service_code
+    `);
+    res.json(rows);
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+app.get("/api/patients", async (_req, res) => {
+  try {
+    const rows = await query(`
+      SELECT id, patient_code, name, age, gender, mobile, location, status, registered_date, initials
+      FROM patients
+      ORDER BY patient_code DESC
+    `);
+    res.json(rows);
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+app.post("/api/patients", async (req, res) => {
+  try {
+    const payload = req.body || {};
+    const id = payload.id || randomUUID();
+    await query(
+      `INSERT INTO patients (id, patient_code, name, age, gender, mobile, location, status, registered_date, initials)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        payload.patient_code,
+        payload.name,
+        Number.parseInt(payload.age, 10),
+        payload.gender || "Male",
+        toNullableText(payload.mobile),
+        payload.location,
+        payload.status || "Outpatient",
+        payload.registered_date,
+        payload.initials,
+      ]
+    );
+    res.status(201).json({ id });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+app.put("/api/patients/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const payload = req.body || {};
+    await query(
+      `UPDATE patients
+       SET name = ?, age = ?, gender = ?, mobile = ?, location = ?, status = ?, registered_date = ?, initials = ?
+       WHERE id = ?`,
+      [
+        payload.name,
+        Number.parseInt(payload.age, 10),
+        payload.gender || "Male",
+        toNullableText(payload.mobile),
+        payload.location,
+        payload.status || "Outpatient",
+        payload.registered_date,
+        payload.initials,
+        id,
+      ]
+    );
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+app.delete("/api/patients/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    await query(`DELETE FROM patients WHERE id = ?`, [id]);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+app.get("/api/doctors", async (_req, res) => {
+  try {
+    await recalculateDoctorPatientCounts();
+    const rows = await query(`
+      SELECT id, name, specialty, department, mobile, email, patients, rating, status, initials
+      FROM doctors
+      ORDER BY name
+    `);
+    res.json(rows);
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+app.post("/api/doctors", async (req, res) => {
+  try {
+    const payload = req.body || {};
+    const id = payload.id || randomUUID();
+    await query(
+      `INSERT INTO doctors (id, name, specialty, department, mobile, email, patients, rating, status, initials)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        payload.name,
+        payload.specialty,
+        payload.department,
+        toNullableText(payload.mobile),
+        toNullableText(payload.email),
+        Number.parseInt(payload.patients || 0, 10),
+        Number.parseFloat(payload.rating || 0),
+        payload.status || "Available",
+        payload.initials,
+      ]
+    );
+    res.status(201).json({ id });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+app.put("/api/doctors/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const payload = req.body || {};
+    await query(
+      `UPDATE doctors
+       SET name = ?, specialty = ?, department = ?, mobile = ?, email = ?, status = ?, initials = ?
+       WHERE id = ?`,
+      [
+        payload.name,
+        payload.specialty,
+        payload.department,
+        toNullableText(payload.mobile),
+        toNullableText(payload.email),
+        payload.status || "Available",
+        payload.initials,
+        id,
+      ]
+    );
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+app.delete("/api/doctors/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    await query(`DELETE FROM doctors WHERE id = ?`, [id]);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+app.get("/api/appointments", async (_req, res) => {
+  try {
+    const hasPatientId = await hasColumn("appointments", "patient_id");
+    const hasPatientCode = await hasColumn("appointments", "patient_code");
+    const hasPatientName = await hasColumn("appointments", "patient_name");
+    const hasLocation = await hasColumn("appointments", "location");
+
+    const joinClause = hasPatientCode
+      ? "LEFT JOIN patients p ON p.patient_code = a.patient_code"
+      : hasPatientId
+      ? "LEFT JOIN patients p ON p.id = a.patient_id"
+      : "";
+
+    const rows = await query(`
+      SELECT
+        a.id,
+        ${hasPatientId ? "a.patient_id" : "COALESCE(p.id, NULL) AS patient_id"},
+        ${hasPatientName ? "a.patient_name" : "COALESCE(p.name, '') AS patient_name"},
+        a.doctor_name,
+        ${hasLocation ? "a.location" : "COALESCE(p.location, '') AS location"},
+        a.appointment_date,
+        a.appointment_time,
+        a.appointment_type,
+        a.status
+      FROM appointments a
+      ${joinClause}
+      ORDER BY a.appointment_date DESC, a.appointment_time DESC
+    `);
+    res.json(rows);
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+app.post("/api/appointments", async (req, res) => {
+  try {
+    const payload = req.body || {};
+    const id = payload.id || randomUUID();
+    const hasPatientId = await hasColumn("appointments", "patient_id");
+    const hasPatientCode = await hasColumn("appointments", "patient_code");
+    const hasPatientName = await hasColumn("appointments", "patient_name");
+    const hasLocation = await hasColumn("appointments", "location");
+
+    if (payload.doctor_name) {
+      const doctorRows = await query(`SELECT id FROM doctors WHERE LOWER(name) = LOWER(?) LIMIT 1`, [payload.doctor_name]);
+      if (!doctorRows.length) {
+        return res.status(400).json({ message: "Doctor's name is invalid. Please retry." });
+      }
+    }
+
+    const patientCode = hasPatientCode ? await resolvePatientCodeFromPayload(payload) : null;
+    const columns = ["id"];
+    const values = [id];
+
+    if (hasPatientId) {
+      columns.push("patient_id");
+      values.push(toNullableText(payload.patient_id));
+    }
+    if (hasPatientCode) {
+      columns.push("patient_code");
+      values.push(patientCode);
+    }
+    if (hasPatientName) {
+      columns.push("patient_name");
+      values.push(payload.patient_name);
+    }
+    if (hasLocation) {
+      columns.push("location");
+      values.push(payload.location);
+    }
+    columns.push("doctor_name", "appointment_date", "appointment_time", "appointment_type", "status");
+    values.push(
+      payload.doctor_name,
+      payload.appointment_date,
+      payload.appointment_time,
+      payload.appointment_type,
+      payload.status || "Pending"
+    );
+
+    await query(
+      `INSERT INTO appointments (${columns.join(", ")})
+       VALUES (${columns.map(() => "?").join(", ")})`,
+      values
+    );
+    await recalculateDoctorPatientCounts();
+    res.status(201).json({ id });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+app.put("/api/appointments/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const payload = req.body || {};
+    const hasPatientId = await hasColumn("appointments", "patient_id");
+    const hasPatientCode = await hasColumn("appointments", "patient_code");
+    const hasPatientName = await hasColumn("appointments", "patient_name");
+    const hasLocation = await hasColumn("appointments", "location");
+
+    if (payload.doctor_name) {
+      const doctorRows = await query(`SELECT id FROM doctors WHERE LOWER(name) = LOWER(?) LIMIT 1`, [payload.doctor_name]);
+      if (!doctorRows.length) {
+        return res.status(400).json({ message: "Doctor's name is invalid. Please retry." });
+      }
+    }
+
+    const patientCode = hasPatientCode ? await resolvePatientCodeFromPayload(payload) : null;
+    const setParts = [];
+    const values = [];
+
+    if (hasPatientId) {
+      setParts.push("patient_id = ?");
+      values.push(toNullableText(payload.patient_id));
+    }
+    if (hasPatientCode) {
+      setParts.push("patient_code = ?");
+      values.push(patientCode);
+    }
+    if (hasPatientName) {
+      setParts.push("patient_name = ?");
+      values.push(payload.patient_name);
+    }
+    if (hasLocation) {
+      setParts.push("location = ?");
+      values.push(payload.location);
+    }
+    setParts.push("doctor_name = ?", "appointment_date = ?", "appointment_time = ?", "appointment_type = ?", "status = ?");
+    values.push(
+      payload.doctor_name,
+      payload.appointment_date,
+      payload.appointment_time,
+      payload.appointment_type,
+      payload.status || "Pending"
+    );
+    values.push(id);
+
+    await query(
+      `UPDATE appointments
+       SET ${setParts.join(", ")}
+       WHERE id = ?`,
+      values
+    );
+    await recalculateDoctorPatientCounts();
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+app.delete("/api/appointments/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    await query(`DELETE FROM appointments WHERE id = ?`, [id]);
+    await recalculateDoctorPatientCounts();
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+app.get("/api/ipd-admissions", async (_req, res) => {
+  try {
+    const hasPatientCode = await hasColumn("ipd_admissions", "patient_code");
+    const hasPatientId = await hasColumn("ipd_admissions", "patient_id");
+    const joinClause = hasPatientCode
+      ? "LEFT JOIN patients p ON p.patient_code = i.patient_code"
+      : hasPatientId
+      ? "LEFT JOIN patients p ON p.id = i.patient_id"
+      : "";
+
+    const rows = await query(`
+      SELECT
+        i.id,
+        ${hasPatientCode ? "i.patient_code" : "COALESCE(p.patient_code, NULL) AS patient_code"},
+        ${hasPatientId ? "i.patient_id" : "COALESCE(p.id, NULL) AS patient_id"},
+        i.patient_name,
+        i.age,
+        i.gender,
+        i.contact,
+        i.ward,
+        i.bed_number,
+        i.diagnosis,
+        i.treating_doctor,
+        i.location,
+        i.admission_date,
+        i.expected_discharge,
+        i.status,
+        i.notes
+      FROM ipd_admissions i
+      ${joinClause}
+      ORDER BY i.admission_date DESC, i.created_at DESC
+    `);
+    res.json(rows);
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+app.post("/api/ipd-admissions", async (req, res) => {
+  try {
+    const payload = req.body || {};
+    const id = payload.id || randomUUID();
+
+    let patientCode = toNullableText(payload.patient_code);
+    const patientIdInput = toNullableText(payload.patient_id);
+    if (!patientCode && patientIdInput) {
+      const codeRows = await query(`SELECT patient_code FROM patients WHERE id = ? LIMIT 1`, [patientIdInput]);
+      patientCode = codeRows[0]?.patient_code || null;
+    }
+    if (!patientCode) {
+      return res.status(400).json({ message: "Patient code is required." });
+    }
+
+    const patientRows = await query(`SELECT id, patient_code FROM patients WHERE patient_code = ? LIMIT 1`, [patientCode]);
+    if (!patientRows.length) {
+      return res.status(400).json({ message: "Patient code not found in Patients table." });
+    }
+    const patientId = patientRows[0].id;
+    const hasPatientCode = await hasColumn("ipd_admissions", "patient_code");
+    const hasPatientId = await hasColumn("ipd_admissions", "patient_id");
+
+    const columns = ["id"];
+    const values = [id];
+    if (hasPatientCode) {
+      columns.push("patient_code");
+      values.push(patientCode);
+    }
+    if (hasPatientId) {
+      columns.push("patient_id");
+      values.push(patientId);
+    }
+    columns.push(
+      "patient_name",
+      "age",
+      "gender",
+      "contact",
+      "ward",
+      "bed_number",
+      "diagnosis",
+      "treating_doctor",
+      "location",
+      "admission_date",
+      "expected_discharge",
+      "status",
+      "notes"
+    );
+    values.push(
+      payload.patient_name,
+      Number.parseInt(payload.age, 10),
+      payload.gender || "Male",
+      toNullableText(payload.contact),
+      payload.ward || "General",
+      toNullableText(payload.bed_number),
+      toNullableText(payload.diagnosis),
+      payload.treating_doctor,
+      payload.location || "",
+      payload.admission_date,
+      toNullableText(payload.expected_discharge),
+      payload.status || "Admitted",
+      toNullableText(payload.notes)
+    );
+
+    await query(
+      `INSERT INTO ipd_admissions (${columns.join(", ")})
+       VALUES (${columns.map(() => "?").join(", ")})`,
+      values
+    );
+
+    res.status(201).json({ id });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+app.put("/api/ipd-admissions/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const payload = req.body || {};
+
+    let patientCode = toNullableText(payload.patient_code);
+    const patientIdInput = toNullableText(payload.patient_id);
+    if (!patientCode && patientIdInput) {
+      const codeRows = await query(`SELECT patient_code FROM patients WHERE id = ? LIMIT 1`, [patientIdInput]);
+      patientCode = codeRows[0]?.patient_code || null;
+    }
+    if (!patientCode) {
+      return res.status(400).json({ message: "Patient code is required." });
+    }
+
+    const patientRows = await query(`SELECT id, patient_code FROM patients WHERE patient_code = ? LIMIT 1`, [patientCode]);
+    if (!patientRows.length) {
+      return res.status(400).json({ message: "Patient code not found in Patients table." });
+    }
+    const patientId = patientRows[0].id;
+    const hasPatientCode = await hasColumn("ipd_admissions", "patient_code");
+    const hasPatientId = await hasColumn("ipd_admissions", "patient_id");
+
+    const setParts = [];
+    const values = [];
+    if (hasPatientCode) {
+      setParts.push("patient_code = ?");
+      values.push(patientCode);
+    }
+    if (hasPatientId) {
+      setParts.push("patient_id = ?");
+      values.push(patientId);
+    }
+    setParts.push(
+      "patient_name = ?",
+      "age = ?",
+      "gender = ?",
+      "contact = ?",
+      "ward = ?",
+      "bed_number = ?",
+      "diagnosis = ?",
+      "treating_doctor = ?",
+      "location = ?",
+      "expected_discharge = ?",
+      "status = ?",
+      "notes = ?"
+    );
+    values.push(
+      payload.patient_name,
+      Number.parseInt(payload.age, 10),
+      payload.gender || "Male",
+      toNullableText(payload.contact),
+      payload.ward || "General",
+      toNullableText(payload.bed_number),
+      toNullableText(payload.diagnosis),
+      payload.treating_doctor,
+      payload.location || "",
+      toNullableText(payload.expected_discharge),
+      payload.status || "Admitted",
+      toNullableText(payload.notes),
+      id
+    );
+
+    await query(
+      `UPDATE ipd_admissions
+       SET ${setParts.join(", ")}
+       WHERE id = ?`,
+      values
+    );
+
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+app.delete("/api/ipd-admissions/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    await query(`DELETE FROM ipd_admissions WHERE id = ?`, [id]);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+app.get("/api/opd-visits", async (_req, res) => {
+  try {
+    const hasPatientCode = await hasColumn("opd_visits", "patient_code");
+    const hasPatientId = await hasColumn("opd_visits", "patient_id");
+    const joinClause = hasPatientCode
+      ? "LEFT JOIN patients p ON p.patient_code = o.patient_code"
+      : hasPatientId
+      ? "LEFT JOIN patients p ON p.id = o.patient_id"
+      : "";
+
+    const rows = await query(`
+      SELECT
+        o.id,
+        ${hasPatientCode ? "o.patient_code" : "COALESCE(p.patient_code, NULL) AS patient_code"},
+        ${hasPatientId ? "o.patient_id" : "COALESCE(p.id, NULL) AS patient_id"},
+        o.patient_name,
+        o.age,
+        o.gender,
+        o.doctor_name,
+        o.location,
+        o.visit_date,
+        o.visit_time,
+        o.token_no,
+        o.status
+      FROM opd_visits o
+      ${joinClause}
+      ORDER BY o.visit_date DESC, o.created_at DESC
+    `);
+    res.json(rows);
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+app.post("/api/opd-visits", async (req, res) => {
+  try {
+    const payload = req.body || {};
+    const id = payload.id || randomUUID();
+
+    let patientCode = toNullableText(payload.patient_code);
+    const patientIdInput = toNullableText(payload.patient_id);
+    if (!patientCode && patientIdInput) {
+      const codeRows = await query(`SELECT patient_code FROM patients WHERE id = ? LIMIT 1`, [patientIdInput]);
+      patientCode = codeRows[0]?.patient_code || null;
+    }
+    if (!patientCode) {
+      return res.status(400).json({ message: "Patient code is required." });
+    }
+
+    const patientRows = await query(`SELECT id, patient_code FROM patients WHERE patient_code = ? LIMIT 1`, [patientCode]);
+    if (!patientRows.length) {
+      return res.status(400).json({ message: "Patient code not found in Patients table." });
+    }
+    const patientId = patientRows[0].id;
+
+    await query(
+      `INSERT INTO opd_visits
+      (id, patient_code, patient_id, patient_name, age, gender, doctor_name, location, visit_date, visit_time, token_no, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        patientCode,
+        patientId,
+        payload.patient_name,
+        Number.parseInt(payload.age, 10),
+        payload.gender || "Male",
+        payload.doctor_name,
+        payload.location || "",
+        payload.visit_date,
+        payload.visit_time,
+        toNullableText(payload.token_no),
+        payload.status || "Waiting",
+      ]
+    );
+    res.status(201).json({ id });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+app.put("/api/opd-visits/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const payload = req.body || {};
+
+    let patientCode = toNullableText(payload.patient_code);
+    const patientIdInput = toNullableText(payload.patient_id);
+    if (!patientCode && patientIdInput) {
+      const codeRows = await query(`SELECT patient_code FROM patients WHERE id = ? LIMIT 1`, [patientIdInput]);
+      patientCode = codeRows[0]?.patient_code || null;
+    }
+    if (!patientCode) {
+      return res.status(400).json({ message: "Patient code is required." });
+    }
+
+    const patientRows = await query(`SELECT id, patient_code FROM patients WHERE patient_code = ? LIMIT 1`, [patientCode]);
+    if (!patientRows.length) {
+      return res.status(400).json({ message: "Patient code not found in Patients table." });
+    }
+    const patientId = patientRows[0].id;
+
+    await query(
+      `UPDATE opd_visits
+       SET patient_code = ?, patient_id = ?, patient_name = ?, age = ?, gender = ?, doctor_name = ?, location = ?, visit_date = ?, visit_time = ?, token_no = ?, status = ?
+       WHERE id = ?`,
+      [
+        patientCode,
+        patientId,
+        payload.patient_name,
+        Number.parseInt(payload.age, 10),
+        payload.gender || "Male",
+        payload.doctor_name,
+        payload.location || "",
+        payload.visit_date,
+        payload.visit_time,
+        toNullableText(payload.token_no),
+        payload.status || "Waiting",
+        id,
+      ]
+    );
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+app.get("/api/dashboard", async (_req, res) => {
+  try {
+    const today = new Date().toISOString().split("T")[0];
+    const appointmentsHasPatientId = await hasColumn("appointments", "patient_id");
+    const appointmentsHasPatientCode = await hasColumn("appointments", "patient_code");
+    const appointmentsHasPatientName = await hasColumn("appointments", "patient_name");
+    const appointmentsHasLocation = await hasColumn("appointments", "location");
+    const joinClause = appointmentsHasPatientCode
+      ? "LEFT JOIN patients p ON p.patient_code = a.patient_code"
+      : appointmentsHasPatientId
+      ? "LEFT JOIN patients p ON p.id = a.patient_id"
+      : "";
+
+    const [
+      patients,
+      doctors,
+      todayAppointments,
+      pendingAppointmentsRows,
+      recentPatients,
+      upcomingAppointments,
+    ] = await Promise.all([
+      query(`SELECT COUNT(*) AS count FROM patients`),
+      query(`SELECT COUNT(*) AS count, SUM(CASE WHEN status = 'Available' THEN 1 ELSE 0 END) AS available FROM doctors`),
+      query(`SELECT COUNT(*) AS count FROM appointments WHERE appointment_date = ?`, [today]),
+      query(`SELECT COUNT(*) AS count FROM appointments WHERE status = 'Pending' AND appointment_date = ?`, [today]),
+      query(`
+        SELECT id, patient_code, name, age, gender, mobile, location, status, registered_date, initials
+        FROM patients
+        ORDER BY registered_date DESC
+        LIMIT 5
+      `),
+      query(`
+        SELECT
+          a.id,
+          ${appointmentsHasPatientName ? "a.patient_name" : "COALESCE(p.name, '') AS patient_name"},
+          a.doctor_name,
+          ${appointmentsHasLocation ? "a.location" : "COALESCE(p.location, '') AS location"},
+          a.appointment_date,
+          a.appointment_time,
+          a.appointment_type,
+          a.status
+        FROM appointments a
+        ${joinClause}
+        ORDER BY a.appointment_date ASC, a.appointment_time ASC
+        LIMIT 5
+      `),
+    ]);
+
+    res.json({
+      totalPatients: patients[0]?.count || 0,
+      activeDoctors: doctors[0]?.count || 0,
+      availableDoctors: doctors[0]?.available || 0,
+      appointmentsTodayCount: todayAppointments[0]?.count || 0,
+      pendingAppointments: pendingAppointmentsRows[0]?.count || 0,
+      recentPatients,
+      upcomingAppointments,
+    });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
+const start = async () => {
+  try {
+    await pool.getConnection();
+    await ensureSchema();
+    await recalculateDoctorPatientCounts();
+    app.listen(port, () => {
+      console.log(`MySQL API running on http://localhost:${port}`);
+    });
+  } catch (error) {
+    console.error("Failed to start API:", error?.message || error);
+    process.exit(1);
+  }
+};
+
+start();

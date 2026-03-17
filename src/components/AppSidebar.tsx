@@ -9,7 +9,6 @@ import {
   Hotel,
   Pill,
   Receipt,
-  FileOutput,
 } from "lucide-react";
 import { NavLink } from "@/components/NavLink";
 import { useLocation } from "react-router-dom";
@@ -32,12 +31,10 @@ const mainItems = [
   { title: "Patients", url: "/patients", icon: Users },
   { title: "Appointments", url: "/appointments", icon: CalendarDays },
   { title: "Doctors", url: "/doctors", icon: Stethoscope },
-  
   { title: "OPD", url: "/opd", icon: ClipboardPlus },
   { title: "IPD", url: "/ipd", icon: Hotel },
   { title: "Pharma", url: "/pharma", icon: Pill },
   { title: "Billing", url: "/billing", icon: Receipt },
-  { title: "Discharge", url: "/discharge", icon: FileOutput },
 ];
 
 const secondaryItems = [
@@ -49,6 +46,7 @@ export function AppSidebar() {
   const { state } = useSidebar();
   const collapsed = state === "collapsed";
   const location = useLocation();
+  const logoSrc = `${import.meta.env.BASE_URL}favicon.png`;
 
   return (
     <Sidebar collapsible="icon">
@@ -56,7 +54,7 @@ export function AppSidebar() {
         <div className="flex items-center gap-3">
           <div className="h-9 w-9 shrink-0 overflow-hidden rounded-lg border border-sidebar-border/50 bg-sidebar-primary/10">
             <img
-              src="/favicon.png"
+              src={logoSrc}
               alt="PKD Hospital"
               className="h-full w-full object-cover"
             />

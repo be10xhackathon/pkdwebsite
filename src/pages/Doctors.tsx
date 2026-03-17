@@ -13,22 +13,19 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { Search, Plus, Mail, Phone, Star, Pencil, Trash2 } from "lucide-react";
-import {
-  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
-  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
-  AlertDialogTrigger,
-} from "@/components/ui/alert-dialog";
 import { toast } from "@/hooks/use-toast";
-import { supabase } from "@/integrations/supabase/client";
+import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Skeleton } from "@/components/ui/skeleton";
+import { isValidTenDigitPhone } from "@/lib/phone";
+import { isValidEmailId } from "@/lib/email";
 
 interface Doctor {
   id: string;
   name: string;
   specialty: string;
-  dept: string;
-  phone: string;
+  department: string;
+  mobile: string;
   email: string;
   patients: number;
   rating: number;
@@ -37,8 +34,12 @@ interface Doctor {
 }
 
 interface AppointmentRecord {
+  id: string;
   doctor_name: string;
   patient_name: string;
+}
+interface AppointmentListResponse {
+  rows?: AppointmentRecord[];
 }
 
 const departments = [
@@ -61,50 +62,42 @@ const getInitials = (name: string) => {
   return parts[0].substring(0, 2).toUpperCase();
 };
 
-const APPOINTMENTS_STORAGE_KEY = "pkd_appointments_v1";
 const DOCTORS_STORAGE_KEY = "pkd_doctors_v1";
 
-const loadAppointments = (): AppointmentRecord[] => {
-  try {
-    const raw = localStorage.getItem(APPOINTMENTS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as AppointmentRecord[];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-};
-
 const fetchDoctors = async (): Promise<Doctor[]> => {
-  const { data, error } = await supabase.from("doctors").select("*").order("name");
-  if (error) throw error;
-  return data as unknown as Doctor[];
+  return apiGet<Doctor[]>("/doctors");
 };
 
 const Doctors = () => {
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ name: "", specialty: "", dept: "", phone: "", email: "" });
+  const [form, setForm] = useState({ name: "", specialty: "", department: "", mobile: "", email: "" });
   const [editOpen, setEditOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [editForm, setEditForm] = useState({ name: "", specialty: "", dept: "", phone: "", email: "", status: "Available" });
+  const [editForm, setEditForm] = useState({ name: "", specialty: "", department: "", mobile: "", email: "", status: "Available" });
   const queryClient = useQueryClient();
 
   const { data: doctors = [], isLoading } = useQuery({
     queryKey: ["doctors"],
     queryFn: fetchDoctors,
   });
+  const { data: appointments = [] } = useQuery({
+    queryKey: ["appointments-doctor-count"],
+    queryFn: async () => {
+      const raw = await apiGet<AppointmentRecord[] | AppointmentListResponse>("/appointments");
+      return Array.isArray(raw) ? raw : raw?.rows || [];
+    },
+  });
 
   const addMutation = useMutation({
     mutationFn: async (doc: Omit<Doctor, "id">) => {
-      const { error } = await supabase.from("doctors").insert([doc] as any);
-      if (error) throw error;
+      await apiPost("/doctors", doc);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["doctors"] });
       toast({ title: "Doctor added", description: "Doctor has been added successfully." });
       setOpen(false);
-      setForm({ name: "", specialty: "", dept: "", phone: "", email: "" });
+      setForm({ name: "", specialty: "", department: "", mobile: "", email: "" });
     },
     onError: (err: any) => {
       toast({ title: "Error", description: err.message, variant: "destructive" });
@@ -115,24 +108,18 @@ const Doctors = () => {
     const doctorCache = doctors.map((d) => ({ name: d.name }));
     localStorage.setItem(DOCTORS_STORAGE_KEY, JSON.stringify(doctorCache));
   }, [doctors]);
-  const [appointments] = useState<AppointmentRecord[]>(loadAppointments);
 
   const editMutation = useMutation({
-    mutationFn: async (doc: { id: string; name: string; specialty: string; dept: string; phone: string; email: string; status: string }) => {
-      const { error } = await supabase
-        .from("doctors")
-        .update({
-          name: doc.name,
-          specialty: doc.specialty,
-          dept: doc.dept,
-          phone: doc.phone,
-          email: doc.email,
-          status: doc.status,
-          initials: getInitials(doc.name),
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", doc.id);
-      if (error) throw error;
+    mutationFn: async (doc: { id: string; name: string; specialty: string; department: string; mobile: string; email: string; status: string }) => {
+      await apiPut(`/doctors/${doc.id}`, {
+        name: doc.name,
+        specialty: doc.specialty,
+        department: doc.department,
+        mobile: doc.mobile,
+        email: doc.email,
+        status: doc.status,
+        initials: getInitials(doc.name),
+      });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["doctors"] });
@@ -147,8 +134,7 @@ const Doctors = () => {
 
   const deleteMutation = useMutation({
     mutationFn: async (id: string) => {
-      const { error } = await supabase.from("doctors").delete().eq("id", id);
-      if (error) throw error;
+      await apiDelete(`/doctors/${id}`);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["doctors"] });
@@ -162,17 +148,27 @@ const Doctors = () => {
   const handleAdd = () => {
     const trimmedName = form.name.trim();
     const trimmedSpecialty = form.specialty.trim();
-    if (!trimmedName || !trimmedSpecialty || !form.dept) {
+    if (!trimmedName || !trimmedSpecialty || !form.department) {
       toast({ title: "Missing fields", description: "Please fill in Name, Qualification, and Department.", variant: "destructive" });
+      return;
+    }
+    const mobile = form.mobile.trim();
+    if (mobile && !isValidTenDigitPhone(mobile)) {
+      toast({ title: "Error", description: "Invalid Phone/Mobile No.", variant: "destructive" });
+      return;
+    }
+    const email = form.email.trim();
+    if (email && !isValidEmailId(email)) {
+      toast({ title: "Error", description: "Invalid emailID.", variant: "destructive" });
       return;
     }
     const fullName = trimmedName.startsWith("Dr.") ? trimmedName : `Dr. ${trimmedName}`;
     addMutation.mutate({
       name: fullName,
       specialty: trimmedSpecialty,
-      dept: form.dept,
-      phone: form.phone.trim(),
-      email: form.email.trim(),
+      department: form.department,
+      mobile,
+      email,
       patients: 0,
       rating: 0,
       status: "Available",
@@ -185,8 +181,8 @@ const Doctors = () => {
     setEditForm({
       name: doctor.name,
       specialty: doctor.specialty,
-      dept: doctor.dept,
-      phone: doctor.phone ?? "",
+      department: doctor.department,
+      mobile: doctor.mobile ?? "",
       email: doctor.email ?? "",
       status: doctor.status || "Available",
     });
@@ -197,8 +193,18 @@ const Doctors = () => {
     if (!editingId) return;
     const trimmedName = editForm.name.trim();
     const trimmedSpecialty = editForm.specialty.trim();
-    if (!trimmedName || !trimmedSpecialty || !editForm.dept) {
+    if (!trimmedName || !trimmedSpecialty || !editForm.department) {
       toast({ title: "Missing fields", description: "Please fill in Name, Qualification, and Department.", variant: "destructive" });
+      return;
+    }
+    const mobile = editForm.mobile.trim();
+    if (mobile && !isValidTenDigitPhone(mobile)) {
+      toast({ title: "Error", description: "Invalid Phone/Mobile No.", variant: "destructive" });
+      return;
+    }
+    const email = editForm.email.trim();
+    if (email && !isValidEmailId(email)) {
+      toast({ title: "Error", description: "Invalid emailID.", variant: "destructive" });
       return;
     }
     const fullName = trimmedName.startsWith("Dr.") ? trimmedName : `Dr. ${trimmedName}`;
@@ -206,16 +212,22 @@ const Doctors = () => {
       id: editingId,
       name: fullName,
       specialty: trimmedSpecialty,
-      dept: editForm.dept,
-      phone: editForm.phone.trim(),
-      email: editForm.email.trim(),
+      department: editForm.department,
+      mobile,
+      email,
       status: editForm.status,
     });
   };
 
+  const handleDelete = (doctor: Doctor) => {
+    const ok = window.confirm(`Delete ${doctor.name}? This action cannot be undone.`);
+    if (!ok) return;
+    deleteMutation.mutate(doctor.id);
+  };
+
   const filtered = doctors.filter((d) => {
     const q = search.toLowerCase();
-    return d.name.toLowerCase().includes(q) || d.specialty.toLowerCase().includes(q) || d.dept.toLowerCase().includes(q);
+    return d.name.toLowerCase().includes(q) || d.specialty.toLowerCase().includes(q) || d.department.toLowerCase().includes(q);
   });
 
   const patientsByDoctor = useMemo(() => {
@@ -255,15 +267,15 @@ const Doctors = () => {
                 </div>
                 <div className="space-y-1.5">
                   <Label>Department <span className="text-destructive">*</span></Label>
-                  <Select value={form.dept} onValueChange={(v) => setForm({ ...form, dept: v })}>
+                  <Select value={form.department} onValueChange={(v) => setForm({ ...form, department: v })}>
                     <SelectTrigger><SelectValue placeholder="Select department" /></SelectTrigger>
                     <SelectContent>{departments.map((d) => <SelectItem key={d} value={d}>{d}</SelectItem>)}</SelectContent>
                   </Select>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1.5">
-                    <Label htmlFor="doc-phone">Phone</Label>
-                    <Input id="doc-phone" placeholder="Phone number" maxLength={15} value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
+                    <Label htmlFor="doc-mobile">Mobile</Label>
+                    <Input id="doc-mobile" placeholder="Mobile number" maxLength={15} value={form.mobile} onChange={(e) => setForm({ ...form, mobile: e.target.value })} />
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="doc-email">Email</Label>
@@ -293,7 +305,7 @@ const Doctors = () => {
               </div>
               <div className="space-y-1.5">
                 <Label>Department <span className="text-destructive">*</span></Label>
-                <Select value={editForm.dept} onValueChange={(v) => setEditForm({ ...editForm, dept: v })}>
+                <Select value={editForm.department} onValueChange={(v) => setEditForm({ ...editForm, department: v })}>
                   <SelectTrigger><SelectValue placeholder="Select department" /></SelectTrigger>
                   <SelectContent>{departments.map((d) => <SelectItem key={d} value={d}>{d}</SelectItem>)}</SelectContent>
                 </Select>
@@ -311,8 +323,8 @@ const Doctors = () => {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <Label htmlFor="edit-doc-phone">Phone</Label>
-                  <Input id="edit-doc-phone" maxLength={15} value={editForm.phone} onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })} />
+                  <Label htmlFor="edit-doc-mobile">Mobile</Label>
+                  <Input id="edit-doc-mobile" maxLength={15} value={editForm.mobile} onChange={(e) => setEditForm({ ...editForm, mobile: e.target.value })} />
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="edit-doc-email">Email</Label>
@@ -350,28 +362,20 @@ const Doctors = () => {
                       <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEditDialog(doctor)}>
                         <Pencil className="h-3.5 w-3.5" />
                       </Button>
-                      <AlertDialog>
-                        <AlertDialogTrigger asChild>
-                          <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive hover:text-destructive">
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
-                        </AlertDialogTrigger>
-                        <AlertDialogContent>
-                          <AlertDialogHeader>
-                            <AlertDialogTitle>Delete Doctor</AlertDialogTitle>
-                            <AlertDialogDescription>Are you sure you want to delete {doctor.name}? This action cannot be undone.</AlertDialogDescription>
-                          </AlertDialogHeader>
-                          <AlertDialogFooter>
-                            <AlertDialogCancel>Cancel</AlertDialogCancel>
-                            <AlertDialogAction onClick={() => deleteMutation.mutate(doctor.id)} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">Delete</AlertDialogAction>
-                          </AlertDialogFooter>
-                        </AlertDialogContent>
-                      </AlertDialog>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-7 w-7 text-destructive hover:text-destructive"
+                        onClick={() => handleDelete(doctor)}
+                        disabled={deleteMutation.isPending}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
                       <Badge variant="outline" className={`text-xs ${statusColor(doctor.status)}`}>{doctor.status}</Badge>
                     </div>
                   </div>
                   <div className="space-y-2 text-sm text-muted-foreground">
-                    <div className="flex items-center gap-2"><Phone className="h-3.5 w-3.5" /> {doctor.phone || "—"}</div>
+                    <div className="flex items-center gap-2"><Phone className="h-3.5 w-3.5" /> {doctor.mobile || "—"}</div>
                     <div className="flex items-center gap-2"><Mail className="h-3.5 w-3.5" /> {doctor.email || "—"}</div>
                   </div>
                   <div className="flex items-center justify-between mt-4 pt-3 border-t">

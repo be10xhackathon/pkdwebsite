@@ -46,7 +46,7 @@ const Reports = () => (
       </Card>
 
       <Card className="border-none shadow-sm">
-        <CardHeader><CardTitle className="text-base">Patients by Department</CardTitle></CardHeader>
+        <CardHeader><CardTitle className="text-base">Patients by Location</CardTitle></CardHeader>
         <CardContent className="flex items-center justify-center">
           <ResponsiveContainer width="100%" height={280}>
             <PieChart>
