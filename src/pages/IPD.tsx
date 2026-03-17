@@ -8,10 +8,11 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter, DialogClose } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Search, Plus, BedDouble, AlertTriangle, UserCheck, Users, Pencil, Check, Trash2 } from "lucide-react";
+import { Search, Plus, BedDouble, AlertTriangle, UserCheck, Users, Pencil, Check, Trash2, Receipt } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
-import { isValidTenDigitPhone } from "@/lib/phone";
+import { isValidTenDigitPhone, toTenDigitPhone } from "@/lib/phone";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
+import { useNavigate } from "react-router-dom";
 const DOCTORS_STORAGE_KEY = "pkd_doctors_v1";
 
 interface PatientLite {
@@ -149,6 +150,7 @@ const normalizeDate = (value: string | undefined) => {
 };
 
 const IPD = () => {
+  const navigate = useNavigate();
   const [patients, setPatients] = useState<PatientLite[]>([]);
   const [doctorOptions, setDoctorOptions] = useState<string[]>([]);
   const [admissions, setAdmissions] = useState<IPDAdmission[]>([]);
@@ -470,7 +472,7 @@ const IPD = () => {
                       patient_name: selected.name,
                       age: String(selected.age),
                       gender: selected.gender || "Male",
-                      contact: selected.mobile || "",
+                      contact: toTenDigitPhone(selected.mobile || ""),
                       location: selected.location || f.location,
                     }));
                   }}
@@ -484,7 +486,17 @@ const IPD = () => {
               </div>
               <div><Label>Age *</Label><Input type="number" value={form.age} onChange={(e) => setForm({ ...form, age: e.target.value })} /></div>
               <div><Label>Gender</Label><Select value={form.gender} onValueChange={(v) => setForm({ ...form, gender: v })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="Male">Male</SelectItem><SelectItem value="Female">Female</SelectItem><SelectItem value="Other">Other</SelectItem></SelectContent></Select></div>
-              <div><Label>Mobile</Label><Input value={form.contact} onChange={(e) => setForm({ ...form, contact: e.target.value })} /></div>
+              <div>
+                <Label>Mobile</Label>
+                <Input
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]{10}"
+                  maxLength={10}
+                  value={form.contact}
+                  onChange={(e) => setForm({ ...form, contact: toTenDigitPhone(e.target.value) })}
+                />
+              </div>
               <div><Label>Ward</Label><Select value={form.ward} onValueChange={(v) => setForm({ ...form, ward: v })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="General">General</SelectItem><SelectItem value="ICU">ICU</SelectItem><SelectItem value="Private">Private</SelectItem><SelectItem value="Maternity">Maternity</SelectItem></SelectContent></Select></div>
               <div><Label>Bed Number</Label><Input value={form.bed_number} onChange={(e) => setForm({ ...form, bed_number: e.target.value })} /></div>
               <div><Label>Location</Label><Input value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} /></div>
@@ -563,6 +575,25 @@ const IPD = () => {
                     <TableCell><Badge className={statusColor(a.status)}>{a.status}</Badge></TableCell>
                     <TableCell>
                       <div className="flex items-center gap-1">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => {
+                            if (!a.patient_code) {
+                              toast({
+                                title: "Billing unavailable",
+                                description: "Patient Code is missing for this IPD record.",
+                                variant: "destructive",
+                              });
+                              return;
+                            }
+                            navigate(`/billing?patient_code=${encodeURIComponent(a.patient_code)}`);
+                          }}
+                          disabled={submitting}
+                          title="Billing"
+                        >
+                          <Receipt className="h-4 w-4" />
+                        </Button>
                         <Button
                           variant="ghost"
                           size="icon"

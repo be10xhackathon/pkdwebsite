@@ -4,7 +4,7 @@ import { StatsCard } from "@/components/StatsCard";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Users, CalendarDays, Stethoscope, IndianRupee, ArrowRight, Pencil } from "lucide-react";
+import { Users, CalendarDays, Stethoscope, ArrowRight, Pencil, BedDouble } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Link } from "react-router-dom";
 import {
@@ -25,6 +25,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toast } from "@/hooks/use-toast";
+import { apiGet } from "@/lib/api";
+import { useQuery } from "@tanstack/react-query";
 
 type PatientStatus = "Admitted" | "Outpatient" | "Discharged";
 type AppointmentStatus = "Confirmed" | "Pending" | "Cancelled";
@@ -63,6 +65,23 @@ interface Department {
   available: number;
 }
 
+interface PatientCountRow {
+  id: string;
+  patient_code?: string;
+}
+
+interface OPDCountRow {
+  id: string;
+  patient_code?: string;
+  patient_id?: string;
+}
+
+interface IPDCountRow {
+  id: string;
+  patient_code?: string;
+  patient_id?: string;
+}
+
 const PATIENTS_KEY = "pkd_patients_v1";
 const APPOINTMENTS_KEY = "pkd_appointments_v1";
 const DEPARTMENTS_KEY = "pkd_departments_v1";
@@ -99,6 +118,11 @@ const timeToMinutes = (value: string) => {
 };
 
 const safeDateText = (value: unknown) => (typeof value === "string" ? value : "");
+const toDateOnly = (value: unknown) => {
+  const text = safeDateText(value);
+  const match = text.match(/^\d{4}-\d{2}-\d{2}/);
+  return match ? match[0] : "";
+};
 
 const statusColor = (status: string) => {
   switch (status) {
@@ -145,17 +169,69 @@ const Index = () => {
     status: "Pending" as AppointmentStatus,
   });
 
+  const { data: patientRows = [] } = useQuery({
+    queryKey: ["dashboard-patient-count"],
+    queryFn: () => apiGet<PatientCountRow[]>("/patients"),
+  });
+  const { data: opdRows = [] } = useQuery({
+    queryKey: ["dashboard-opd-count"],
+    queryFn: () => apiGet<OPDCountRow[]>("/opd-visits"),
+  });
+  const { data: ipdRows = [] } = useQuery({
+    queryKey: ["dashboard-ipd-count"],
+    queryFn: () => apiGet<IPDCountRow[]>("/ipd-admissions"),
+  });
+
   const today = new Date().toISOString().split("T")[0];
-  const totalDoctors = departments.reduce((sum, d) => sum + d.doctors, 0);
   const todayAppointments = appointments.filter((a) => a.appointment_date === today);
-  const pendingToday = todayAppointments.filter((a) => a.status === "Pending").length;
-  const totalRevenue = patients.length * 2500;
+
+  const patientsToday = patientRows.filter((row: any) => toDateOnly(row.registered_date) === today);
+  const totalPatientsTodayCount = patientsToday.length;
+  const patientsTodayAdmitted = patientsToday.filter((row: any) => row.status === "Admitted").length;
+  const patientsTodayOutpatient = patientsToday.filter((row: any) => row.status === "Outpatient").length;
+  const patientsTodayDischarged = patientsToday.filter((row: any) => row.status === "Discharged").length;
+
+  const opdTodayRows = opdRows.filter((row: any) => toDateOnly(row.visit_date) === today);
+  const opdPatientsTodayCount = new Set(
+    opdTodayRows.map((row) => (row.patient_code || row.patient_id || "").trim()).filter(Boolean)
+  ).size;
+  const opdWaitingCount = opdTodayRows.filter((row: any) => row.status === "Waiting").length;
+  const opdConsultationCount = opdTodayRows.filter((row: any) => row.status === "In Consultation").length;
+  const opdCompletedCount = opdTodayRows.filter((row: any) => row.status === "Completed").length;
+
+  const ipdTodayRows = ipdRows.filter((row: any) => toDateOnly(row.admission_date) === today);
+  const ipdPatientsTodayCount = new Set(
+    ipdTodayRows.map((row) => (row.patient_code || row.patient_id || "").trim()).filter(Boolean)
+  ).size;
+  const ipdAdmittedCount = ipdTodayRows.filter((row: any) => row.status === "Admitted").length;
+  const ipdCriticalCount = ipdTodayRows.filter((row: any) => row.status === "Critical").length;
+  const ipdDischargedCount = ipdTodayRows.filter((row: any) => row.status === "Discharged").length;
 
   const stats = [
-    { title: "Total Patients", value: String(patients.length), change: `${patients.filter((p) => p.status === "Admitted").length} admitted`, changeType: "neutral" as const, icon: Users, iconBg: "bg-primary/10 text-primary" },
-    { title: "Appointments Today", value: String(todayAppointments.length), change: `${pendingToday} pending confirmation`, changeType: "neutral" as const, icon: CalendarDays, iconBg: "bg-info/10 text-info" },
-    { title: "Active Doctors", value: String(totalDoctors), change: `${departments.length} departments`, changeType: "positive" as const, icon: Stethoscope, iconBg: "bg-success/10 text-success" },
-    { title: "Revenue (Est.)", value: `₹${(totalRevenue / 1000).toFixed(0)}K`, change: "Estimated from patient records", changeType: "neutral" as const, icon: IndianRupee, iconBg: "bg-warning/10 text-warning" },
+    {
+      title: "Total Patients Today",
+      value: String(totalPatientsTodayCount),
+      change: `Admitted ${patientsTodayAdmitted} · OPD ${patientsTodayOutpatient} · Discharged ${patientsTodayDischarged}`,
+      changeType: "neutral" as const,
+      icon: Users,
+      iconBg: "bg-primary/10 text-primary",
+    },
+    {
+      title: "OPD Patients Today",
+      value: String(opdPatientsTodayCount),
+      change: `Waiting ${opdWaitingCount} · In Consultation ${opdConsultationCount} · Completed ${opdCompletedCount}`,
+      changeType: "neutral" as const,
+      icon: Stethoscope,
+      iconBg: "bg-info/10 text-info",
+    },
+    {
+      title: "IPD Patients Today",
+      value: String(ipdPatientsTodayCount),
+      change: `Admitted ${ipdAdmittedCount} · Critical ${ipdCriticalCount} · Discharged ${ipdDischargedCount}`,
+      changeType: "neutral" as const,
+      icon: BedDouble,
+      iconBg: "bg-success/10 text-success",
+    },
   ];
 
   const recentPatients = useMemo(
@@ -254,7 +330,7 @@ const Index = () => {
   return (
     <DashboardLayout title="Dashboard" subtitle="Welcome back, Leela Maria">
       <div className="space-y-6">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {stats.map((stat) => (
             <StatsCard key={stat.title} {...stat} />
           ))}

@@ -1,11 +1,9 @@
 const resolveApiCandidates = (path: string): string[] => {
   const [basePath, query = ""] = path.split("?");
-  const patientDoctorAppointmentMatch = basePath.match(
-    /^\/(patients|doctors|appointments)(?:\/([^/?]+))?$/
-  );
+  const resourceMatch = basePath.match(/^\/([a-z0-9-]+)(?:\/([^/?]+))?$/i);
 
-  if (patientDoctorAppointmentMatch) {
-    const [, resource, id] = patientDoctorAppointmentMatch;
+  if (resourceMatch) {
+    const [, resource, id] = resourceMatch;
     if (!id) {
       return [
         `/api/${resource}.php${query ? `?${query}` : ""}`,

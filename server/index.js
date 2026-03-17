@@ -19,6 +19,11 @@ const toNullableText = (value) => {
   return text.length ? text : null;
 };
 
+const toNumber = (value, fallback = 0) => {
+  const parsed = Number.parseFloat(String(value ?? ""));
+  return Number.isFinite(parsed) ? parsed : fallback;
+};
+
 const hasColumn = async (tableName, columnName) => {
   const rows = await query(
     `SELECT 1
@@ -263,6 +268,87 @@ const ensureSchema = async () => {
       status ENUM('Active','Inactive') NOT NULL DEFAULT 'Active',
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    )
+  `);
+
+  await query(`
+    CREATE TABLE IF NOT EXISTS bills_master (
+      bill_id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      bill_no VARCHAR(40) NOT NULL UNIQUE,
+      patient_code VARCHAR(32) NOT NULL,
+      appointment_id VARCHAR(36) NULL,
+      opd_visit_id VARCHAR(36) NULL,
+      ipd_admission_id VARCHAR(36) NULL,
+      bill_date DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      bill_type ENUM('OPD','IPD','Procedure','Lab','Pharmacy','Package','Other') NOT NULL DEFAULT 'OPD',
+      subtotal DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+      discount_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+      taxable_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+      tax_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+      round_off DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+      total_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+      paid_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+      balance_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+      payment_status ENUM('Unpaid','Partially Paid','Paid','Refunded','Cancelled') NOT NULL DEFAULT 'Unpaid',
+      payment_mode ENUM('Cash','Card','UPI','NetBanking','Insurance','Mixed') NULL,
+      insurance_provider VARCHAR(191) NULL,
+      insurance_claim_no VARCHAR(100) NULL,
+      notes VARCHAR(500) NULL,
+      created_by VARCHAR(100) NULL,
+      updated_by VARCHAR(100) NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      INDEX idx_bills_master_patient_code (patient_code),
+      INDEX idx_bills_master_bill_date (bill_date),
+      INDEX idx_bills_master_payment_status (payment_status),
+      INDEX idx_bills_master_appointment_id (appointment_id),
+      INDEX idx_bills_master_opd_visit_id (opd_visit_id),
+      INDEX idx_bills_master_ipd_admission_id (ipd_admission_id),
+      CONSTRAINT fk_bills_master_patient_code
+        FOREIGN KEY (patient_code) REFERENCES patients(patient_code)
+        ON UPDATE CASCADE ON DELETE RESTRICT,
+      CONSTRAINT fk_bills_master_appointment
+        FOREIGN KEY (appointment_id) REFERENCES appointments(id)
+        ON UPDATE CASCADE ON DELETE SET NULL,
+      CONSTRAINT fk_bills_master_opd
+        FOREIGN KEY (opd_visit_id) REFERENCES opd_visits(id)
+        ON UPDATE CASCADE ON DELETE SET NULL,
+      CONSTRAINT fk_bills_master_ipd
+        FOREIGN KEY (ipd_admission_id) REFERENCES ipd_admissions(id)
+        ON UPDATE CASCADE ON DELETE SET NULL
+    )
+  `);
+
+  await query(`
+    CREATE TABLE IF NOT EXISTS bills_detail (
+      bill_detail_id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      bill_id BIGINT NOT NULL,
+      line_no INT NOT NULL,
+      service_id INT NOT NULL,
+      service_code VARCHAR(30) NOT NULL,
+      service_name VARCHAR(191) NOT NULL,
+      category VARCHAR(100) NULL,
+      qty DECIMAL(10,2) NOT NULL DEFAULT 1.00,
+      unit_price DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+      discount_percent DECIMAL(5,2) NOT NULL DEFAULT 0.00,
+      discount_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+      tax_percent DECIMAL(5,2) NOT NULL DEFAULT 0.00,
+      tax_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+      line_total DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+      item_status ENUM('Active','Cancelled','Refunded') NOT NULL DEFAULT 'Active',
+      performed_at DATETIME NULL,
+      remarks VARCHAR(255) NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY uq_bills_detail_bill_line (bill_id, line_no),
+      INDEX idx_bills_detail_bill_id (bill_id),
+      INDEX idx_bills_detail_service_id (service_id),
+      CONSTRAINT fk_bills_detail_bill
+        FOREIGN KEY (bill_id) REFERENCES bills_master(bill_id)
+        ON UPDATE CASCADE ON DELETE CASCADE,
+      CONSTRAINT fk_bills_detail_service
+        FOREIGN KEY (service_id) REFERENCES services(service_id)
+        ON UPDATE CASCADE ON DELETE RESTRICT
     )
   `);
 
@@ -1032,6 +1118,426 @@ app.put("/api/opd-visits/:id", async (req, res) => {
     res.json({ ok: true });
   } catch (error) {
     res.status(500).json({ message: error.message });
+  }
+});
+
+app.get("/api/bills", async (req, res) => {
+  try {
+    const billIdFilter = toNullableText(req.query.bill_id);
+    const patientCodeFilter = toNullableText(req.query.patient_code);
+
+    const whereParts = [];
+    const whereValues = [];
+    if (billIdFilter) {
+      whereParts.push("bm.bill_id = ?");
+      whereValues.push(Number.parseInt(billIdFilter, 10));
+    }
+    if (patientCodeFilter) {
+      whereParts.push("bm.patient_code = ?");
+      whereValues.push(patientCodeFilter);
+    }
+
+    const masters = await query(
+      `
+      SELECT
+        bm.bill_id,
+        bm.bill_no,
+        bm.patient_code,
+        bm.appointment_id,
+        bm.opd_visit_id,
+        bm.ipd_admission_id,
+        bm.bill_date,
+        bm.bill_type,
+        bm.subtotal,
+        bm.discount_amount,
+        bm.taxable_amount,
+        bm.tax_amount,
+        bm.round_off,
+        bm.total_amount,
+        bm.paid_amount,
+        bm.balance_amount,
+        bm.payment_status,
+        bm.payment_mode,
+        bm.insurance_provider,
+        bm.insurance_claim_no,
+        bm.notes,
+        bm.created_at,
+        bm.updated_at,
+        p.name AS patient_name
+      FROM bills_master bm
+      LEFT JOIN patients p ON p.patient_code = bm.patient_code
+      ${whereParts.length ? `WHERE ${whereParts.join(" AND ")}` : ""}
+      ORDER BY bm.bill_date DESC, bm.bill_id DESC
+      `,
+      whereValues
+    );
+
+    if (!masters.length) {
+      return res.json([]);
+    }
+
+    const billIds = masters.map((row) => row.bill_id);
+    const placeholders = billIds.map(() => "?").join(", ");
+    const details = await query(
+      `
+      SELECT
+        bd.bill_detail_id,
+        bd.bill_id,
+        bd.line_no,
+        bd.service_id,
+        bd.service_code,
+        bd.service_name,
+        bd.category,
+        bd.qty,
+        bd.unit_price,
+        bd.discount_percent,
+        bd.discount_amount,
+        bd.tax_percent,
+        bd.tax_amount,
+        bd.line_total,
+        bd.item_status,
+        bd.performed_at,
+        bd.remarks
+      FROM bills_detail bd
+      WHERE bd.bill_id IN (${placeholders})
+      ORDER BY bd.bill_id DESC, bd.line_no ASC
+      `,
+      billIds
+    );
+
+    const detailByBillId = new Map();
+    for (const detail of details) {
+      const existing = detailByBillId.get(detail.bill_id) || [];
+      existing.push(detail);
+      detailByBillId.set(detail.bill_id, existing);
+    }
+
+    const response = masters.map((master) => ({
+      ...master,
+      details: detailByBillId.get(master.bill_id) || [],
+    }));
+    return res.json(response);
+  } catch (error) {
+    return res.status(500).json({ message: error.message });
+  }
+});
+
+app.post("/api/bills", async (req, res) => {
+  const connection = await pool.getConnection();
+  try {
+    const payload = req.body || {};
+    const patientCode = toNullableText(payload.patient_code);
+    const detailsInput = Array.isArray(payload.details) ? payload.details : [];
+    if (!patientCode) {
+      return res.status(400).json({ message: "Patient code is required." });
+    }
+    if (!detailsInput.length) {
+      return res.status(400).json({ message: "At least one bill item is required." });
+    }
+
+    const [patientRows] = await connection.query(`SELECT patient_code FROM patients WHERE patient_code = ? LIMIT 1`, [patientCode]);
+    if (!patientRows.length) {
+      return res.status(400).json({ message: "Patient code not found in Patients table." });
+    }
+
+    const normalizedDetails = detailsInput.map((line, idx) => {
+      const qty = toNumber(line.qty, 1);
+      const unitPrice = toNumber(line.unit_price, 0);
+      const discountPercent = toNumber(line.discount_percent, 0);
+      const discountAmount =
+        line.discount_amount !== undefined && line.discount_amount !== null
+          ? toNumber(line.discount_amount, 0)
+          : (qty * unitPrice * discountPercent) / 100;
+      const taxPercent = toNumber(line.tax_percent, 0);
+      const taxable = qty * unitPrice - discountAmount;
+      const taxAmount =
+        line.tax_amount !== undefined && line.tax_amount !== null
+          ? toNumber(line.tax_amount, 0)
+          : (taxable * taxPercent) / 100;
+      const lineTotal = taxable + taxAmount;
+      return {
+        line_no: idx + 1,
+        service_id: Number.parseInt(String(line.service_id), 10),
+        service_code: toNullableText(line.service_code) || "",
+        service_name: toNullableText(line.service_name) || "",
+        category: toNullableText(line.category),
+        qty,
+        unit_price: unitPrice,
+        discount_percent: discountPercent,
+        discount_amount: discountAmount,
+        tax_percent: taxPercent,
+        tax_amount: taxAmount,
+        line_total: lineTotal,
+        item_status: toNullableText(line.item_status) || "Active",
+        performed_at: toNullableText(line.performed_at),
+        remarks: toNullableText(line.remarks),
+      };
+    });
+
+    if (normalizedDetails.some((line) => !Number.isInteger(line.service_id) || line.service_id <= 0)) {
+      return res.status(400).json({ message: "Each bill item must include a valid service_id." });
+    }
+
+    const subtotal = normalizedDetails.reduce((sum, line) => sum + line.qty * line.unit_price, 0);
+    const detailDiscountAmount = normalizedDetails.reduce((sum, line) => sum + line.discount_amount, 0);
+    const extraDiscountAmount = toNumber(payload.discount_amount, 0);
+    const discountAmount = detailDiscountAmount + extraDiscountAmount;
+    const taxableAmount = subtotal - discountAmount;
+    const taxAmount = normalizedDetails.reduce((sum, line) => sum + line.tax_amount, 0);
+    const roundOff = toNumber(payload.round_off, 0);
+    const totalAmount = taxableAmount + taxAmount + roundOff;
+    const paidAmount = toNumber(payload.paid_amount, 0);
+    const balanceAmount = totalAmount - paidAmount;
+
+    await connection.beginTransaction();
+    const [sequenceRows] = await connection.query(
+      `SELECT COALESCE(MAX(CAST(SUBSTRING_INDEX(bill_no, '-', -1) AS UNSIGNED)), 0) + 1 AS next_seq
+       FROM bills_master
+       WHERE bill_no LIKE CONCAT('BILL-', DATE_FORMAT(CURDATE(), '%Y%m%d'), '-%')`
+    );
+    const nextSeq = Number.parseInt(String(sequenceRows?.[0]?.next_seq || 1), 10);
+    const billNo = `BILL-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${String(nextSeq).padStart(4, "0")}`;
+
+    const [masterResult] = await connection.query(
+      `
+      INSERT INTO bills_master
+      (
+        bill_no, patient_code, appointment_id, opd_visit_id, ipd_admission_id, bill_date, bill_type,
+        subtotal, discount_amount, taxable_amount, tax_amount, round_off, total_amount,
+        paid_amount, balance_amount, payment_status, payment_mode, insurance_provider, insurance_claim_no, notes
+      )
+      VALUES (?, ?, ?, ?, ?, COALESCE(?, NOW()), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+      [
+        billNo,
+        patientCode,
+        toNullableText(payload.appointment_id),
+        toNullableText(payload.opd_visit_id),
+        toNullableText(payload.ipd_admission_id),
+        toNullableText(payload.bill_date),
+        toNullableText(payload.bill_type) || "OPD",
+        subtotal,
+        discountAmount,
+        taxableAmount,
+        taxAmount,
+        roundOff,
+        totalAmount,
+        paidAmount,
+        balanceAmount,
+        toNullableText(payload.payment_status) || (balanceAmount <= 0 ? "Paid" : paidAmount > 0 ? "Partially Paid" : "Unpaid"),
+        toNullableText(payload.payment_mode),
+        toNullableText(payload.insurance_provider),
+        toNullableText(payload.insurance_claim_no),
+        toNullableText(payload.notes),
+      ]
+    );
+    const billId = masterResult.insertId;
+
+    for (const line of normalizedDetails) {
+      await connection.query(
+        `
+        INSERT INTO bills_detail
+        (
+          bill_id, line_no, service_id, service_code, service_name, category, qty, unit_price,
+          discount_percent, discount_amount, tax_percent, tax_amount, line_total, item_status, performed_at, remarks
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `,
+        [
+          billId,
+          line.line_no,
+          line.service_id,
+          line.service_code,
+          line.service_name,
+          line.category,
+          line.qty,
+          line.unit_price,
+          line.discount_percent,
+          line.discount_amount,
+          line.tax_percent,
+          line.tax_amount,
+          line.line_total,
+          line.item_status,
+          line.performed_at,
+          line.remarks,
+        ]
+      );
+    }
+
+    await connection.commit();
+    return res.status(201).json({ bill_id: billId, bill_no: billNo });
+  } catch (error) {
+    try {
+      await connection.rollback();
+    } catch {}
+    return res.status(500).json({ message: error.message });
+  } finally {
+    connection.release();
+  }
+});
+
+app.put("/api/bills/:billId", async (req, res) => {
+  const connection = await pool.getConnection();
+  try {
+    const billId = Number.parseInt(req.params.billId, 10);
+    if (!Number.isInteger(billId) || billId <= 0) {
+      return res.status(400).json({ message: "Invalid bill id." });
+    }
+
+    const payload = req.body || {};
+    const patientCode = toNullableText(payload.patient_code);
+    const detailsInput = Array.isArray(payload.details) ? payload.details : [];
+    if (!patientCode) {
+      return res.status(400).json({ message: "Patient code is required." });
+    }
+    if (!detailsInput.length) {
+      return res.status(400).json({ message: "At least one bill item is required." });
+    }
+
+    const [billRows] = await connection.query(`SELECT bill_id FROM bills_master WHERE bill_id = ? LIMIT 1`, [billId]);
+    if (!billRows.length) {
+      return res.status(404).json({ message: "Bill not found." });
+    }
+
+    const normalizedDetails = detailsInput.map((line, idx) => {
+      const qty = toNumber(line.qty, 1);
+      const unitPrice = toNumber(line.unit_price, 0);
+      const discountPercent = toNumber(line.discount_percent, 0);
+      const discountAmount =
+        line.discount_amount !== undefined && line.discount_amount !== null
+          ? toNumber(line.discount_amount, 0)
+          : (qty * unitPrice * discountPercent) / 100;
+      const taxPercent = toNumber(line.tax_percent, 0);
+      const taxable = qty * unitPrice - discountAmount;
+      const taxAmount =
+        line.tax_amount !== undefined && line.tax_amount !== null
+          ? toNumber(line.tax_amount, 0)
+          : (taxable * taxPercent) / 100;
+      return {
+        line_no: idx + 1,
+        service_id: Number.parseInt(String(line.service_id), 10),
+        service_code: toNullableText(line.service_code) || "",
+        service_name: toNullableText(line.service_name) || "",
+        category: toNullableText(line.category),
+        qty,
+        unit_price: unitPrice,
+        discount_percent: discountPercent,
+        discount_amount: discountAmount,
+        tax_percent: taxPercent,
+        tax_amount: taxAmount,
+        line_total: taxable + taxAmount,
+        item_status: toNullableText(line.item_status) || "Active",
+        performed_at: toNullableText(line.performed_at),
+        remarks: toNullableText(line.remarks),
+      };
+    });
+
+    if (normalizedDetails.some((line) => !Number.isInteger(line.service_id) || line.service_id <= 0)) {
+      return res.status(400).json({ message: "Each bill item must include a valid service_id." });
+    }
+
+    const subtotal = normalizedDetails.reduce((sum, line) => sum + line.qty * line.unit_price, 0);
+    const detailDiscountAmount = normalizedDetails.reduce((sum, line) => sum + line.discount_amount, 0);
+    const extraDiscountAmount = toNumber(payload.discount_amount, 0);
+    const discountAmount = detailDiscountAmount + extraDiscountAmount;
+    const taxableAmount = subtotal - discountAmount;
+    const taxAmount = normalizedDetails.reduce((sum, line) => sum + line.tax_amount, 0);
+    const roundOff = toNumber(payload.round_off, 0);
+    const totalAmount = taxableAmount + taxAmount + roundOff;
+    const paidAmount = toNumber(payload.paid_amount, 0);
+    const balanceAmount = totalAmount - paidAmount;
+
+    await connection.beginTransaction();
+    await connection.query(
+      `
+      UPDATE bills_master
+      SET patient_code = ?,
+          appointment_id = ?,
+          opd_visit_id = ?,
+          ipd_admission_id = ?,
+          bill_date = COALESCE(?, bill_date),
+          bill_type = ?,
+          subtotal = ?,
+          discount_amount = ?,
+          taxable_amount = ?,
+          tax_amount = ?,
+          round_off = ?,
+          total_amount = ?,
+          paid_amount = ?,
+          balance_amount = ?,
+          payment_status = ?,
+          payment_mode = ?,
+          insurance_provider = ?,
+          insurance_claim_no = ?,
+          notes = ?
+      WHERE bill_id = ?
+      `,
+      [
+        patientCode,
+        toNullableText(payload.appointment_id),
+        toNullableText(payload.opd_visit_id),
+        toNullableText(payload.ipd_admission_id),
+        toNullableText(payload.bill_date),
+        toNullableText(payload.bill_type) || "OPD",
+        subtotal,
+        discountAmount,
+        taxableAmount,
+        taxAmount,
+        roundOff,
+        totalAmount,
+        paidAmount,
+        balanceAmount,
+        toNullableText(payload.payment_status) || (balanceAmount <= 0 ? "Paid" : paidAmount > 0 ? "Partially Paid" : "Unpaid"),
+        toNullableText(payload.payment_mode),
+        toNullableText(payload.insurance_provider),
+        toNullableText(payload.insurance_claim_no),
+        toNullableText(payload.notes),
+        billId,
+      ]
+    );
+
+    await connection.query(`DELETE FROM bills_detail WHERE bill_id = ?`, [billId]);
+
+    for (const line of normalizedDetails) {
+      await connection.query(
+        `
+        INSERT INTO bills_detail
+        (
+          bill_id, line_no, service_id, service_code, service_name, category, qty, unit_price,
+          discount_percent, discount_amount, tax_percent, tax_amount, line_total, item_status, performed_at, remarks
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `,
+        [
+          billId,
+          line.line_no,
+          line.service_id,
+          line.service_code,
+          line.service_name,
+          line.category,
+          line.qty,
+          line.unit_price,
+          line.discount_percent,
+          line.discount_amount,
+          line.tax_percent,
+          line.tax_amount,
+          line.line_total,
+          line.item_status,
+          line.performed_at,
+          line.remarks,
+        ]
+      );
+    }
+
+    await connection.commit();
+    return res.json({ ok: true, bill_id: billId });
+  } catch (error) {
+    try {
+      await connection.rollback();
+    } catch {}
+    return res.status(500).json({ message: error.message });
+  } finally {
+    connection.release();
   }
 });
 

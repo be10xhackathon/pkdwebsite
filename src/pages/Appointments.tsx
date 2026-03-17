@@ -1,4 +1,4 @@
-import { Dispatch, SetStateAction, useEffect, useMemo, useState } from "react";
+import { Dispatch, SetStateAction, useEffect, useMemo, useRef, useState } from "react";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -101,6 +101,8 @@ const statusColor = (status: string) => {
 };
 
 const Appointments = () => {
+  const editSaveButtonRef = useRef<HTMLButtonElement | null>(null);
+  const addSaveButtonRef = useRef<HTMLButtonElement | null>(null);
   const [patients, setPatients] = useState<PatientLite[]>([]);
   const [doctorOptions, setDoctorOptions] = useState<string[]>([]);
   const [locationOptions, setLocationOptions] = useState<string[]>([]);
@@ -370,7 +372,15 @@ const Appointments = () => {
             </Select>
           </div>
           <div className="sm:ml-auto">
-            <Dialog open={open} onOpenChange={setOpen}>
+            <Dialog
+              open={open}
+              onOpenChange={(isOpen) => {
+                setOpen(isOpen);
+                if (isOpen) {
+                  resetForm();
+                }
+              }}
+            >
               <DialogTrigger asChild>
                 <Button size="sm"><Plus className="mr-2 h-4 w-4" /> New Appointment</Button>
               </DialogTrigger>
@@ -383,10 +393,14 @@ const Appointments = () => {
                 doctorOptions={doctorOptions}
                 locationOptions={locationOptions}
                 includeWebAppointment={false}
+                defaultTimeOnFocus="10AM"
+                onStatusTabPress={() => {
+                  addSaveButtonRef.current?.focus();
+                }}
               />
                 <DialogFooter className="gap-2 justify-end">
                   <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
-                  <Button onClick={handleAddAppointment} disabled={submitting}>
+                  <Button ref={addSaveButtonRef} onClick={handleAddAppointment} disabled={submitting}>
                     {submitting ? "Saving..." : "Add Appointment"}
                   </Button>
                 </DialogFooter>
@@ -405,10 +419,15 @@ const Appointments = () => {
               doctorOptions={doctorOptions}
               locationOptions={locationOptions}
               includeWebAppointment={true}
+              patientNameDisabled={true}
+              defaultTimeOnFocus={undefined}
+              onStatusTabPress={() => {
+                editSaveButtonRef.current?.focus();
+              }}
             />
             <DialogFooter className="gap-2 justify-end">
               <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
-              <Button onClick={handleEditAppointment} disabled={submitting}>
+              <Button ref={editSaveButtonRef} onClick={handleEditAppointment} disabled={submitting}>
                 {submitting ? "Saving..." : "Save Changes"}
               </Button>
             </DialogFooter>
@@ -490,6 +509,9 @@ const AppointmentForm = ({
   doctorOptions,
   locationOptions,
   includeWebAppointment,
+  patientNameDisabled = false,
+  defaultTimeOnFocus,
+  onStatusTabPress,
 }: {
   form: {
     patient_id: string;
@@ -505,6 +527,9 @@ const AppointmentForm = ({
   doctorOptions: string[];
   locationOptions: string[];
   includeWebAppointment: boolean;
+  patientNameDisabled?: boolean;
+  defaultTimeOnFocus?: string;
+  onStatusTabPress?: () => void;
   setForm: Dispatch<SetStateAction<{
     patient_id: string;
     patient_name: string;
@@ -522,6 +547,7 @@ const AppointmentForm = ({
       <Label>Patient Name</Label>
       <Input
         list="patient-name-options"
+        disabled={patientNameDisabled}
         value={form.patient_name}
         onChange={(e) => {
           const typedName = e.target.value;
@@ -588,12 +614,30 @@ const AppointmentForm = ({
     </div>
     <div className="space-y-1.5">
       <Label>Time</Label>
-      <Input value={form.time} onChange={(e) => setForm((f) => ({ ...f, time: e.target.value }))} placeholder="e.g. 09:30 AM" />
+      <Input
+        value={form.time}
+        onFocus={() => {
+          if (defaultTimeOnFocus) {
+            setForm((f) => ({ ...f, time: defaultTimeOnFocus }));
+          }
+        }}
+        onChange={(e) => setForm((f) => ({ ...f, time: e.target.value }))}
+        placeholder="e.g. 09:30 AM"
+      />
     </div>
     <div className="space-y-1.5 sm:col-span-2">
       <Label>Status</Label>
       <Select value={form.status} onValueChange={(value: AppointmentStatus) => setForm((f) => ({ ...f, status: value }))}>
-        <SelectTrigger><SelectValue /></SelectTrigger>
+        <SelectTrigger
+          onKeyDown={(e) => {
+            if (e.key === "Tab" && !e.shiftKey && onStatusTabPress) {
+              e.preventDefault();
+              onStatusTabPress();
+            }
+          }}
+        >
+          <SelectValue />
+        </SelectTrigger>
         <SelectContent>
           <SelectItem value="Confirmed">Confirmed</SelectItem>
           <SelectItem value="Pending">Pending</SelectItem>

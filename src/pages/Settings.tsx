@@ -6,6 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/hooks/use-toast";
+import { toTenDigitPhone } from "@/lib/phone";
 
 const SETTINGS_STORAGE_KEY = "pkd_settings_v1";
 
@@ -20,7 +21,7 @@ type SettingsState = {
 
 const defaultSettings: SettingsState = {
   hospitalName: "PKD Nursing Home",
-  mobile: "(555) 000-1111",
+  mobile: "5550001111",
   email: "admin@pkdnursinghome.com",
   address: "123 Medical Drive, Healthcare City",
   emailNotifications: true,
@@ -62,7 +63,14 @@ const Settings = () => {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label>Mobile</Label>
-                <Input value={settings.mobile} onChange={(e) => setSettings((s) => ({ ...s, mobile: e.target.value }))} />
+                <Input
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]{10}"
+                  maxLength={10}
+                  value={settings.mobile}
+                  onChange={(e) => setSettings((s) => ({ ...s, mobile: toTenDigitPhone(e.target.value) }))}
+                />
               </div>
               <div className="space-y-2">
                 <Label>Email</Label>

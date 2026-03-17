@@ -17,7 +17,7 @@ import { toast } from "@/hooks/use-toast";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Skeleton } from "@/components/ui/skeleton";
-import { isValidTenDigitPhone } from "@/lib/phone";
+import { isValidTenDigitPhone, toTenDigitPhone } from "@/lib/phone";
 import { isValidEmailId } from "@/lib/email";
 
 interface Doctor {
@@ -275,11 +275,33 @@ const Doctors = () => {
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1.5">
                     <Label htmlFor="doc-mobile">Mobile</Label>
-                    <Input id="doc-mobile" placeholder="Mobile number" maxLength={15} value={form.mobile} onChange={(e) => setForm({ ...form, mobile: e.target.value })} />
+                    <Input
+                      id="doc-mobile"
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]{10}"
+                      placeholder="Mobile number"
+                      maxLength={10}
+                      value={form.mobile}
+                      onChange={(e) => setForm({ ...form, mobile: toTenDigitPhone(e.target.value) })}
+                    />
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="doc-email">Email</Label>
-                    <Input id="doc-email" type="email" placeholder="Email address" maxLength={100} value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
+                    <Input
+                      id="doc-email"
+                      type="email"
+                      placeholder="Email address"
+                      maxLength={100}
+                      value={form.email}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          handleAdd();
+                        }
+                      }}
+                      onChange={(e) => setForm({ ...form, email: e.target.value })}
+                    />
                   </div>
                 </div>
               </div>
@@ -324,11 +346,31 @@ const Doctors = () => {
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <Label htmlFor="edit-doc-mobile">Mobile</Label>
-                  <Input id="edit-doc-mobile" maxLength={15} value={editForm.mobile} onChange={(e) => setEditForm({ ...editForm, mobile: e.target.value })} />
+                  <Input
+                    id="edit-doc-mobile"
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]{10}"
+                    maxLength={10}
+                    value={editForm.mobile}
+                    onChange={(e) => setEditForm({ ...editForm, mobile: toTenDigitPhone(e.target.value) })}
+                  />
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="edit-doc-email">Email</Label>
-                  <Input id="edit-doc-email" type="email" maxLength={100} value={editForm.email} onChange={(e) => setEditForm({ ...editForm, email: e.target.value })} />
+                  <Input
+                    id="edit-doc-email"
+                    type="email"
+                    maxLength={100}
+                    value={editForm.email}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleEdit();
+                      }
+                    }}
+                    onChange={(e) => setEditForm({ ...editForm, email: e.target.value })}
+                  />
                 </div>
               </div>
             </div>

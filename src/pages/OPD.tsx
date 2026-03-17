@@ -303,6 +303,7 @@ const OPD = () => {
                 <Label>Patient (Name - Code) *</Label>
                 <Input
                   list="opd-patient-options"
+                  disabled={Boolean(editingId)}
                   value={patientLookup}
                   onChange={(e) => onPatientLookupChange(e.target.value)}
                   placeholder="Type patient name or patient code"
