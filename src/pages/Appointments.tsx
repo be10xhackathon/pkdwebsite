@@ -198,6 +198,10 @@ const Appointments = () => {
         appointment_type: a.appointment_type || "Consultation",
         status: ((a.status as AppointmentStatus) || "Pending"),
       } as Appointment;
+    }).sort((left, right) => {
+      const leftDate = Date.parse(`${toDateInputValue(left.appointment_date)} ${left.appointment_time || "00:00"}`);
+      const rightDate = Date.parse(`${toDateInputValue(right.appointment_date)} ${right.appointment_time || "00:00"}`);
+      return rightDate - leftDate;
     });
 
     setAppointments(mapped);
@@ -455,6 +459,7 @@ const Appointments = () => {
                 <table className="w-full min-w-[900px] text-sm">
                   <thead>
                     <tr className="border-b bg-muted/40 text-left">
+                      <th className="px-4 py-3 font-medium">Patient Code</th>
                       <th className="px-4 py-3 font-medium">Patient Name</th>
                       <th className="px-4 py-3 font-medium">Doctor Name</th>
                       <th className="px-4 py-3 font-medium">Appointment Type</th>
@@ -468,6 +473,7 @@ const Appointments = () => {
                   <tbody className="[&>tr:nth-child(odd)]:bg-sky-50 [&>tr:nth-child(even)]:bg-slate-100">
                     {filtered.map((apt) => (
                       <tr key={apt.id} className="border-b last:border-b-0 hover:bg-muted/30">
+                        <td className="px-4 py-3 font-mono text-xs text-muted-foreground">{apt.patient_id || "—"}</td>
                         <td className="px-4 py-3 font-medium">{apt.patient_name || "—"}</td>
                         <td className="px-4 py-3">{apt.doctor_name || "—"}</td>
                         <td className="px-4 py-3">
