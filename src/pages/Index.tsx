@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { StatsCard } from "@/components/StatsCard";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -149,9 +149,9 @@ const getInitials = (name: string) => {
 };
 
 const Index = () => {
-  const [patients, setPatients] = useState<Patient[]>(() => safeArrayJson<Patient>(PATIENTS_KEY));
-  const [appointments, setAppointments] = useState<Appointment[]>(() => safeArrayJson<Appointment>(APPOINTMENTS_KEY));
-  const [departments, setDepartments] = useState<Department[]>(() => safeArrayJson<Department>(DEPARTMENTS_KEY));
+  const [patients, setPatients] = useState<Patient[]>([]);
+  const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [departments, setDepartments] = useState<Department[]>([]);
 
   const [editPatientOpen, setEditPatientOpen] = useState(false);
   const [editingPatientId, setEditingPatientId] = useState<string | null>(null);
@@ -181,6 +181,56 @@ const Index = () => {
     queryKey: ["dashboard-ipd-count"],
     queryFn: () => apiGet<IPDCountRow[]>("/ipd-admissions"),
   });
+
+  useEffect(() => {
+    const loadDashboardLists = async () => {
+      try {
+        const [patientApiRows, appointmentApiRows] = await Promise.all([
+          apiGet<any[]>("/patients"),
+          apiGet<any[]>("/appointments"),
+        ]);
+
+        const normalizedPatients = (Array.isArray(patientApiRows) ? patientApiRows : []).map((row: any) => ({
+          id: String(row.id ?? ""),
+          patientCode: String(row.patient_code ?? row.patientCode ?? ""),
+          name: String(row.name ?? ""),
+          age: Number(row.age ?? 0),
+          gender: String(row.gender ?? ""),
+          phone: String(row.mobile ?? row.phone ?? ""),
+          department: String(row.location ?? row.department ?? ""),
+          status: (String(row.status ?? "Outpatient") as PatientStatus),
+          registeredDate: toDateOnly(row.registered_date ?? row.registeredDate),
+          initials: String(row.initials ?? getInitials(String(row.name ?? ""))),
+        }));
+
+        const normalizedAppointments = (Array.isArray(appointmentApiRows) ? appointmentApiRows : []).map((row: any) => ({
+          id: String(row.id ?? ""),
+          patient_name: String(row.patient_name ?? ""),
+          doctor_name: String(row.doctor_name ?? ""),
+          department: String(row.department ?? row.location ?? ""),
+          appointment_date: toDateOnly(row.appointment_date),
+          appointment_time: String(row.appointment_time ?? ""),
+          appointment_type: String(row.appointment_type ?? ""),
+          status: (String(row.status ?? "Pending") as AppointmentStatus),
+        }));
+
+        setPatients(normalizedPatients);
+        setAppointments(normalizedAppointments);
+        setDepartments([]);
+        saveJson(PATIENTS_KEY, normalizedPatients);
+        saveJson(APPOINTMENTS_KEY, normalizedAppointments);
+        saveJson(DEPARTMENTS_KEY, []);
+      } catch (error: any) {
+        toast({
+          title: "Failed to load dashboard data",
+          description: error?.message || "Unable to fetch dashboard lists from API.",
+          variant: "destructive",
+        });
+      }
+    };
+
+    void loadDashboardLists();
+  }, []);
 
   const today = new Date().toISOString().split("T")[0];
   const todayAppointments = appointments.filter((a) => a.appointment_date === today);
