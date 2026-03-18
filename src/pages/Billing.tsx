@@ -491,6 +491,8 @@ const Billing = () => {
             table { width: 100%; border-collapse: collapse; margin-top: 8px; }
             th, td { border: 1px solid #ccc; padding: 8px; font-size: 13px; }
             th { background: #f5f5f5; text-align: left; }
+            tbody tr:nth-child(odd) { background: #e0f2fe; }
+            tbody tr:nth-child(even) { background: #e5e7eb; }
             .total { margin-top: 12px; text-align: right; font-weight: bold; }
           </style>
         </head>

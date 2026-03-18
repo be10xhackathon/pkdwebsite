@@ -1,10 +1,23 @@
 RewriteEngine On
 RewriteBase /pkdnursing/
 
+# Force fresh HTML so new deployments are picked up immediately.
+<IfModule mod_headers.c>
+  <FilesMatch "^(index\.html)?$">
+    Header set Cache-Control "no-store, no-cache, must-revalidate, max-age=0"
+    Header set Pragma "no-cache"
+    Header set Expires "0"
+  </FilesMatch>
+</IfModule>
+
 # Serve existing files/directories directly
 RewriteCond %{REQUEST_FILENAME} -f [OR]
 RewriteCond %{REQUEST_FILENAME} -d
 RewriteRule ^ - [L]
+
+# Always serve build/static files directly (avoid SPA fallback on assets)
+RewriteRule ^assets/ - [L]
+RewriteRule ^(favicon\.ico|favicon\.png|robots\.txt|placeholder\.svg)$ - [L]
 
 # SPA fallback
 RewriteRule ^ index.html [L]

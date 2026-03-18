@@ -465,9 +465,9 @@ const Appointments = () => {
                       <th className="px-4 py-3 font-medium text-right">Actions</th>
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody className="[&>tr:nth-child(odd)]:bg-sky-50 [&>tr:nth-child(even)]:bg-slate-100">
                     {filtered.map((apt) => (
-                      <tr key={apt.id} className="border-b last:border-b-0 hover:bg-muted/20">
+                      <tr key={apt.id} className="border-b last:border-b-0 hover:bg-muted/30">
                         <td className="px-4 py-3 font-medium">{apt.patient_name || "—"}</td>
                         <td className="px-4 py-3">{apt.doctor_name || "—"}</td>
                         <td className="px-4 py-3">
