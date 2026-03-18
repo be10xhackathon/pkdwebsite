@@ -8,9 +8,9 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter, DialogClose } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Search, Plus, Stethoscope, Clock3, UserRound, Pencil, Receipt } from "lucide-react";
+import { Search, Plus, Stethoscope, Clock3, UserRound, Pencil, Receipt, Trash2 } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
-import { apiGet, apiPost, apiPut } from "@/lib/api";
+import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import { useNavigate } from "react-router-dom";
 
 interface PatientLite {
@@ -277,6 +277,18 @@ const OPD = () => {
     setOpen(true);
   };
 
+  const handleDelete = async (visit: OPDVisit) => {
+    const ok = window.confirm(`Delete OPD visit for ${visit.patient_name} (${visit.patient_code})?`);
+    if (!ok) return;
+    try {
+      await apiDelete(`/opd-visits/${visit.id}`);
+      await loadVisits();
+      toast({ title: "Visit deleted", description: "OPD visit removed successfully." });
+    } catch (error: any) {
+      toast({ title: "Delete failed", description: error?.message || "Unable to delete OPD visit.", variant: "destructive" });
+    }
+  };
+
   const waitingCount = visits.filter((v) => v.status === "Waiting").length;
   const inConsultationCount = visits.filter((v) => v.status === "In Consultation").length;
   const completedCount = visits.filter((v) => v.status === "Completed").length;
@@ -374,7 +386,7 @@ const OPD = () => {
                   <TableHead>Location</TableHead>
                   <TableHead>Date/Time</TableHead>
                   <TableHead>Status</TableHead>
-                  <TableHead className="w-20"></TableHead>
+                  <TableHead className="w-28"></TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -399,6 +411,9 @@ const OPD = () => {
                         </Button>
                         <Button variant="ghost" size="icon" onClick={() => openEdit(v)} title="Edit">
                           <Pencil className="h-4 w-4" />
+                        </Button>
+                        <Button variant="ghost" size="icon" onClick={() => void handleDelete(v)} title="Delete">
+                          <Trash2 className="h-4 w-4 text-destructive" />
                         </Button>
                       </div>
                     </TableCell>

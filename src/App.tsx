@@ -21,6 +21,7 @@ import NotFound from "./pages/NotFound";
 const queryClient = new QueryClient();
 const LOGIN_USERNAME = "admin";
 const LOGIN_PASSWORD = "pkd@123";
+const APP_BUILD = "2026-03-18.2";
 
 const FIELD_SELECTOR = [
   "input:not([type='hidden']):not([disabled])",
@@ -77,6 +78,7 @@ const App = () => {
       <TooltipProvider>
         <Toaster />
         <Sonner />
+        <div data-app-build={APP_BUILD} style={{ display: "none" }} />
         {isAuthenticated ? (
           <BrowserRouter basename="/pkdnursing">
             <Routes>
