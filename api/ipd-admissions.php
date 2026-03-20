@@ -1,6 +1,8 @@
 <?php
+date_default_timezone_set('Asia/Kolkata');
 header("Content-Type: application/json");
 require __DIR__ . "/db.php";
+require_once __DIR__ . "/journal.php";
 
 function read_json_body(): array {
   $raw = file_get_contents("php://input");
@@ -24,22 +26,141 @@ function uuid_v4(): string {
   );
 }
 
-function normalize_gender(string $value): string {
-  $allowed = ["Male", "Female", "Other"];
-  return in_array($value, $allowed, true) ? $value : "Male";
+function next_ipd_id(PDO $pdo): string {
+  $idColumn = has_column($pdo, "ipd_admissions", "ipd_id")
+    ? "ipd_id"
+    : (has_column($pdo, "ipd_admissions", "id") ? "id" : null);
+  if ($idColumn === null) return "IPD-3501";
+  $stmt = $pdo->query(
+    "SELECT MAX(CAST(SUBSTRING_INDEX({$idColumn}, '-', -1) AS UNSIGNED)) AS max_no
+     FROM ipd_admissions
+     WHERE {$idColumn} REGEXP '^IPD-[0-9]+$'"
+  );
+  $row = $stmt->fetch(PDO::FETCH_ASSOC);
+  $maxNo = (int)($row["max_no"] ?? 0);
+  $next = max(3500, $maxNo) + 1;
+  return "IPD-" . $next;
 }
 
-function normalize_status(string $value): string {
+function update_fk_references(PDO $pdo, string $parentTable, string $parentColumn, string $oldValue, string $newValue): void {
+  $stmt = $pdo->prepare(
+    "SELECT TABLE_NAME, COLUMN_NAME
+     FROM information_schema.KEY_COLUMN_USAGE
+     WHERE TABLE_SCHEMA = DATABASE()
+       AND REFERENCED_TABLE_NAME = :table_name
+       AND REFERENCED_COLUMN_NAME = :column_name"
+  );
+  $stmt->execute([
+    ":table_name" => $parentTable,
+    ":column_name" => $parentColumn,
+  ]);
+  $refs = $stmt->fetchAll(PDO::FETCH_ASSOC);
+  foreach ($refs as $ref) {
+    $table = (string)($ref["TABLE_NAME"] ?? "");
+    $column = (string)($ref["COLUMN_NAME"] ?? "");
+    if ($table === "" || $column === "") continue;
+    if (!table_exists($pdo, $table) || !has_column($pdo, $table, $column)) continue;
+    $up = $pdo->prepare("UPDATE {$table} SET {$column} = :new_id WHERE {$column} = :old_id");
+    $up->execute([":new_id" => $newValue, ":old_id" => $oldValue]);
+  }
+}
+
+function normalize_ipd_ids(PDO $pdo): array {
+  $idColumn = has_column($pdo, "ipd_admissions", "ipd_id")
+    ? "ipd_id"
+    : (has_column($pdo, "ipd_admissions", "id") ? "id" : null);
+  if ($idColumn === null) {
+    throw new RuntimeException("No IPD identifier column found.");
+  }
+
+  $orderBy = has_column($pdo, "ipd_admissions", "admission_date")
+    ? "admission_date ASC, {$idColumn} ASC"
+    : "{$idColumn} ASC";
+  $rows = $pdo->query("SELECT {$idColumn} AS id_value FROM ipd_admissions ORDER BY {$orderBy}")->fetchAll(PDO::FETCH_ASSOC);
+  $updates = [];
+  $counter = 3501;
+  foreach ($rows as $row) {
+    $oldId = isset($row["id_value"]) ? (string)$row["id_value"] : "";
+    $newId = "IPD-" . $counter;
+    $counter += 1;
+    if (trim($oldId) === $newId) continue;
+    $updates[] = ["old" => $oldId, "new" => $newId];
+  }
+
+  $updated = 0;
+  if (count($updates) > 0) {
+    $pdo->beginTransaction();
+    try {
+      foreach ($updates as $map) {
+        $old = $map["old"];
+        $new = $map["new"];
+        if ($old === "") {
+          $stmt = $pdo->prepare("UPDATE ipd_admissions SET {$idColumn} = :new_id WHERE {$idColumn} = ''");
+          $stmt->execute([":new_id" => $new]);
+        } else {
+          $stmt = $pdo->prepare("UPDATE ipd_admissions SET {$idColumn} = :new_id WHERE {$idColumn} = :old_id");
+          $stmt->execute([
+            ":new_id" => $new,
+            ":old_id" => $old,
+          ]);
+        }
+        $updated += (int)$stmt->rowCount();
+        update_fk_references($pdo, "ipd_admissions", $idColumn, $old, $new);
+
+        if (table_exists($pdo, "bills_master") && has_column($pdo, "bills_master", "ipd_admission_id")) {
+          $billStmt = $pdo->prepare("UPDATE bills_master SET ipd_admission_id = :new_id WHERE ipd_admission_id = :old_id");
+          $billStmt->execute([":new_id" => $new, ":old_id" => $old]);
+        }
+        if (table_exists($pdo, "patient_journal") && has_column($pdo, "patient_journal", "reference_id")) {
+          $jrStmt = $pdo->prepare(
+            "UPDATE patient_journal
+             SET reference_id = :new_id
+             WHERE module_name = 'ipd_admissions'
+               AND reference_table = 'ipd_admissions'
+               AND reference_id = :old_id"
+          );
+          $jrStmt->execute([":new_id" => $new, ":old_id" => $old]);
+        }
+      }
+      $pdo->commit();
+    } catch (Throwable $e) {
+      if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+      }
+      throw $e;
+    }
+  }
+
+  return [
+    "id_column" => $idColumn,
+    "rows_changed" => $updated,
+    "mappings" => $updates,
+  ];
+}
+
+function normalize_gender(?string $value): string {
+  $allowed = ["Male", "Female", "Other"];
+  $v = trim((string)$value);
+  return in_array($v, $allowed, true) ? $v : "Male";
+}
+
+function normalize_status(?string $value): string {
   $allowed = ["Admitted", "Critical", "Discharged"];
-  return in_array($value, $allowed, true) ? $value : "Admitted";
+  $v = trim((string)$value);
+  return in_array($v, $allowed, true) ? $v : "Admitted";
 }
 
 function normalize_date(?string $value): ?string {
   if ($value === null) return null;
-  $trimmed = trim($value);
+  $trimmed = trim((string)$value);
   if ($trimmed === "") return null;
   if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $trimmed)) return $trimmed;
   return null;
+}
+
+function table_exists(PDO $pdo, string $table): bool {
+  $stmt = $pdo->query("SHOW TABLES LIKE " . $pdo->quote($table));
+  return $stmt->fetch() !== false;
 }
 
 function has_column(PDO $pdo, string $table, string $column): bool {
@@ -54,378 +175,527 @@ function has_column(PDO $pdo, string $table, string $column): bool {
     ":table_name" => $table,
     ":column_name" => $column,
   ]);
-  $row = $stmt->fetch();
+  $row = $stmt->fetch(PDO::FETCH_ASSOC);
   return ((int)($row["c"] ?? 0)) > 0;
 }
 
-function table_exists(PDO $pdo, string $table): bool {
-  $stmt = $pdo->query("SHOW TABLES LIKE " . $pdo->quote($table));
-  return $stmt->fetch() !== false;
+function is_column_nullable(PDO $pdo, string $table, string $column): bool {
+  $stmt = $pdo->prepare(
+    "SELECT IS_NULLABLE
+     FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE()
+       AND TABLE_NAME = :table_name
+       AND COLUMN_NAME = :column_name
+     LIMIT 1"
+  );
+  $stmt->execute([
+    ":table_name" => $table,
+    ":column_name" => $column,
+  ]);
+  $row = $stmt->fetch(PDO::FETCH_ASSOC);
+  return strtoupper((string)($row["IS_NULLABLE"] ?? "YES")) === "YES";
 }
 
-function get_primary_key_columns(PDO $pdo, string $table): array {
-  $stmt = $pdo->query("SHOW KEYS FROM {$table} WHERE Key_name = 'PRIMARY'");
-  $rows = $stmt->fetchAll();
-  usort($rows, static fn ($a, $b) => ((int)($a["Seq_in_index"] ?? 0)) <=> ((int)($b["Seq_in_index"] ?? 0)));
-  $columns = [];
-  foreach ($rows as $row) {
-    $name = (string)($row["Column_name"] ?? "");
-    if ($name !== "") $columns[] = $name;
-  }
-  return $columns;
+function table_col_expr(PDO $pdo, string $tableAlias, string $table, string $column, string $fallbackSql): string {
+  return has_column($pdo, $table, $column)
+    ? "{$tableAlias}.{$column} AS {$column}"
+    : "{$fallbackSql} AS {$column}";
 }
 
 function ensure_ipd_schema(PDO $pdo): void {
   if (!table_exists($pdo, "ipd_admissions")) {
     throw new RuntimeException("ipd_admissions table not found.");
   }
+}
 
-  if (!has_column($pdo, "ipd_admissions", "ipd_id")) {
-    try {
-      $pdo->exec("ALTER TABLE ipd_admissions ADD COLUMN ipd_id VARCHAR(64) NULL");
-    } catch (Throwable $e) {
-      // Keep API readable even if DDL is restricted.
-    }
+function latest_appointment_id_for_patient(PDO $pdo, string $patientCode): ?string {
+  if (!table_exists($pdo, "appointments") || !has_column($pdo, "appointments", "appt_id")) {
+    return null;
   }
-
-  if (has_column($pdo, "ipd_admissions", "id")) {
-    $pdo->exec("UPDATE ipd_admissions SET ipd_id = COALESCE(NULLIF(ipd_id,''), CAST(id AS CHAR(64))) WHERE ipd_id IS NULL OR ipd_id = ''");
-  }
-
-  if (has_column($pdo, "ipd_admissions", "ipd_id")) {
-    $pdo->exec("UPDATE ipd_admissions SET ipd_id = UUID() WHERE ipd_id IS NULL OR ipd_id = ''");
-  } else {
-    return;
-  }
-
-  $dupStmt = $pdo->query("SELECT ipd_id FROM ipd_admissions GROUP BY ipd_id HAVING COUNT(*) > 1");
-  $dups = $dupStmt->fetchAll();
-  foreach ($dups as $dup) {
-    $dupId = (string)($dup["ipd_id"] ?? "");
-    if ($dupId === "") continue;
-    while (true) {
-      $countStmt = $pdo->prepare("SELECT COUNT(*) AS c FROM ipd_admissions WHERE ipd_id = :ipd_id");
-      $countStmt->execute([":ipd_id" => $dupId]);
-      $row = $countStmt->fetch();
-      if ((int)($row["c"] ?? 0) <= 1) break;
-      $fixStmt = $pdo->prepare("UPDATE ipd_admissions SET ipd_id = UUID() WHERE ipd_id = :ipd_id LIMIT 1");
-      $fixStmt->execute([":ipd_id" => $dupId]);
-    }
-  }
-
-  try {
-    $pdo->exec("ALTER TABLE ipd_admissions MODIFY ipd_id VARCHAR(64) NOT NULL");
-  } catch (Throwable $e) {
-    // Ignore strict-mode DDL errors; API can still use existing schema.
-  }
-  $pkCols = get_primary_key_columns($pdo, "ipd_admissions");
-  if (!(count($pkCols) === 1 && $pkCols[0] === "ipd_id")) {
-    try {
-      if (!empty($pkCols)) {
-        $pdo->exec("ALTER TABLE ipd_admissions DROP PRIMARY KEY");
-      }
-      $pdo->exec("ALTER TABLE ipd_admissions ADD PRIMARY KEY (ipd_id)");
-    } catch (Throwable $e) {
-      // PK may be blocked by FK constraints; keep endpoint operational.
-    }
-  }
+  $stmt = $pdo->prepare(
+    "SELECT appt_id
+     FROM appointments
+     WHERE patient_code = :patient_code
+       AND appt_id IS NOT NULL
+       AND TRIM(appt_id) <> ''
+     ORDER BY appointment_date DESC, appointment_time DESC, created_at DESC
+     LIMIT 1"
+  );
+  $stmt->execute([":patient_code" => $patientCode]);
+  $row = $stmt->fetch(PDO::FETCH_ASSOC);
+  $apptId = isset($row["appt_id"]) ? trim((string)$row["appt_id"]) : "";
+  return $apptId !== "" ? $apptId : null;
 }
 
 function resolve_patient(PDO $pdo, ?string $patientCodeInput, ?string $patientIdInput): array {
   $patientsHasId = has_column($pdo, "patients", "id");
   $patientsHasPatientCode = has_column($pdo, "patients", "patient_code");
+  if (!$patientsHasPatientCode) {
+    return ["ok" => false];
+  }
+
   $patientCode = $patientCodeInput !== null && trim($patientCodeInput) !== "" ? trim($patientCodeInput) : null;
   $patientId = $patientIdInput !== null && trim($patientIdInput) !== "" ? trim($patientIdInput) : null;
 
-  if ($patientCode === null && $patientId !== null && $patientsHasId) {
-    $stmt = $pdo->prepare("SELECT id, patient_code FROM patients WHERE id = :id LIMIT 1");
-    $stmt->execute([":id" => $patientId]);
-    $row = $stmt->fetch();
-    if ($row) {
-      $patientCode = (string)($row["patient_code"] ?? "");
-      $patientId = (string)($row["id"] ?? $patientId);
+  $whereSql = "patient_code = :patient_code";
+  $params = [":patient_code" => $patientCode ?? ""];
+
+  if ($patientCode === null && $patientId !== null) {
+    if ($patientsHasId) {
+      $whereSql = "id = :id";
+      $params = [":id" => $patientId];
+    } else {
+      $whereSql = "patient_code = :patient_code";
+      $params = [":patient_code" => $patientId];
     }
   }
 
-  if ($patientCode !== null && $patientsHasPatientCode) {
-    $selectId = $patientsHasId ? "id" : "NULL AS id";
-    $stmt = $pdo->prepare("SELECT {$selectId}, patient_code FROM patients WHERE patient_code = :patient_code LIMIT 1");
-    $stmt->execute([":patient_code" => $patientCode]);
-    $row = $stmt->fetch();
-    if ($row) {
-      return [
-        "ok" => true,
-        "patient_id" => isset($row["id"]) ? (string)$row["id"] : null,
-        "patient_code" => (string)$row["patient_code"],
-      ];
-    }
+  $selectParts = ["patient_code"];
+  $selectParts[] = $patientsHasId ? "id" : "NULL AS id";
+  $selectParts[] = has_column($pdo, "patients", "name") ? "name" : "NULL AS name";
+  $selectParts[] = has_column($pdo, "patients", "age") ? "age" : "NULL AS age";
+  $selectParts[] = has_column($pdo, "patients", "gender") ? "gender" : "NULL AS gender";
+  $selectParts[] = has_column($pdo, "patients", "mobile") ? "mobile" : "NULL AS mobile";
+  $selectParts[] = has_column($pdo, "patients", "location") ? "location" : "NULL AS location";
+
+  $stmt = $pdo->prepare(
+    "SELECT " . implode(", ", $selectParts) . "
+     FROM patients
+     WHERE {$whereSql}
+     LIMIT 1"
+  );
+  $stmt->execute($params);
+  $row = $stmt->fetch(PDO::FETCH_ASSOC);
+  if (!$row) {
+    return ["ok" => false];
   }
 
-  return ["ok" => false];
+  return [
+    "ok" => true,
+    "patient_id" => isset($row["id"]) ? (string)$row["id"] : null,
+    "patient_code" => (string)$row["patient_code"],
+    "name" => isset($row["name"]) ? (string)$row["name"] : null,
+    "age" => isset($row["age"]) ? (int)$row["age"] : null,
+    "gender" => isset($row["gender"]) ? (string)$row["gender"] : null,
+    "mobile" => isset($row["mobile"]) ? (string)$row["mobile"] : null,
+    "location" => isset($row["location"]) ? (string)$row["location"] : null,
+  ];
+}
+
+function add_insert_col(array &$columns, array &$params, string $column, mixed $value): void {
+  $columns[] = $column;
+  $params[":" . $column] = $value;
+}
+
+function add_set_col(array &$setParts, array &$params, string $column, mixed $value): void {
+  $setParts[] = "{$column} = :{$column}";
+  $params[":" . $column] = $value;
 }
 
 $method = $_SERVER["REQUEST_METHOD"];
 
 if ($method === "GET") {
-  ensure_ipd_schema($pdo);
-  $limit = isset($_GET["limit"]) ? max(1, min(1000, (int)$_GET["limit"])) : 500;
-  $patientsHasId = has_column($pdo, "patients", "id");
-  $patientsHasPatientCode = has_column($pdo, "patients", "patient_code");
-  $hasPatientCode = has_column($pdo, "ipd_admissions", "patient_code");
-  $hasPatientId = has_column($pdo, "ipd_admissions", "patient_id");
-  $joinClause = "";
-  if ($hasPatientCode && $patientsHasPatientCode) {
-    $joinClause = "LEFT JOIN patients p ON p.patient_code = i.patient_code";
-  } elseif ($hasPatientId && $patientsHasId) {
-    $joinClause = "LEFT JOIN patients p ON p.id = i.patient_id";
+  if ((string)($_GET["action"] ?? "") === "normalize_ipd_ids") {
+    try {
+      $result = normalize_ipd_ids($pdo);
+      echo json_encode(["ok" => true] + $result);
+    } catch (Throwable $e) {
+      http_response_code(500);
+      echo json_encode(["ok" => false, "message" => $e->getMessage()]);
+    }
+    exit;
   }
 
-  $patientCodeSelect = $hasPatientCode ? "i.patient_code" : "COALESCE(p.patient_code, NULL) AS patient_code";
-  $patientIdSelect = $hasPatientId
-    ? "i.patient_id"
-    : ($patientsHasId ? "COALESCE(p.id, NULL) AS patient_id" : "NULL AS patient_id");
+  try {
+    ensure_ipd_schema($pdo);
+    $limit = isset($_GET["limit"]) ? max(1, min(1000, (int)$_GET["limit"])) : 500;
 
-  $idExpr = has_column($pdo, "ipd_admissions", "ipd_id")
-    ? "i.ipd_id AS id"
-    : (has_column($pdo, "ipd_admissions", "id")
-    ? "i.id"
-    : "CONCAT(COALESCE(i.patient_code,''), '|', COALESCE(i.admission_date,''), '|', COALESCE(i.treating_doctor,'')) AS id");
-  $orderBy = has_column($pdo, "ipd_admissions", "ipd_id")
-    ? "i.admission_date DESC, i.ipd_id DESC"
-    : (has_column($pdo, "ipd_admissions", "id")
-    ? "i.admission_date DESC, i.id DESC"
-    : "i.admission_date DESC");
+    $patientsHasId = has_column($pdo, "patients", "id");
+    $patientsHasPatientCode = has_column($pdo, "patients", "patient_code");
+    $hasIpdPatientCode = has_column($pdo, "ipd_admissions", "patient_code");
+    $hasIpdPatientId = has_column($pdo, "ipd_admissions", "patient_id");
 
-  $sql = "
-    SELECT
-      {$idExpr},
-      {$patientCodeSelect},
-      {$patientIdSelect},
-      i.patient_name,
-      i.age,
-      i.gender,
-      i.contact,
-      i.ward,
-      i.bed_number,
-      i.diagnosis,
-      i.treating_doctor,
-      i.location,
-      i.admission_date,
-      i.expected_discharge,
-      i.status,
-      i.notes
-    FROM ipd_admissions i
-    {$joinClause}
-    ORDER BY {$orderBy}
-    LIMIT {$limit}
-  ";
-  $stmt = $pdo->query($sql);
-  echo json_encode($stmt->fetchAll());
-  exit;
+    $joinClause = "";
+    if ($hasIpdPatientCode && $patientsHasPatientCode) {
+      $joinClause = "LEFT JOIN patients p ON p.patient_code = i.patient_code";
+    } elseif ($hasIpdPatientId && $patientsHasId) {
+      $joinClause = "LEFT JOIN patients p ON p.id = i.patient_id";
+    }
+
+    $idExpr = has_column($pdo, "ipd_admissions", "ipd_id")
+      ? "i.ipd_id AS id"
+      : (has_column($pdo, "ipd_admissions", "appt_id")
+      ? "i.appt_id AS id"
+      : (has_column($pdo, "ipd_admissions", "id")
+      ? "i.id"
+      : "CONCAT(COALESCE(i.patient_code,''), '|', COALESCE(i.admission_date,''), '|', COALESCE(i.treating_doctor,'')) AS id"));
+
+    $orderBy = has_column($pdo, "ipd_admissions", "ipd_id")
+      ? "i.admission_date DESC, i.ipd_id DESC"
+      : (has_column($pdo, "ipd_admissions", "appt_id")
+      ? "i.admission_date DESC, i.appt_id DESC"
+      : (has_column($pdo, "ipd_admissions", "id")
+      ? "i.admission_date DESC, i.id DESC"
+      : "i.admission_date DESC"));
+
+    $patientCodeExpr = $hasIpdPatientCode
+      ? "i.patient_code AS patient_code"
+      : "COALESCE(p.patient_code, NULL) AS patient_code";
+    $patientIdExpr = $hasIpdPatientId
+      ? "i.patient_id AS patient_id"
+      : ($patientsHasId ? "COALESCE(p.id, NULL) AS patient_id" : "NULL AS patient_id");
+
+    $patientNameFallback = has_column($pdo, "patients", "name") ? "COALESCE(p.name, '')" : "''";
+    $ageFallback = has_column($pdo, "patients", "age") ? "COALESCE(p.age, 0)" : "0";
+    $genderFallback = has_column($pdo, "patients", "gender") ? "COALESCE(p.gender, 'Male')" : "'Male'";
+    $contactFallback = has_column($pdo, "patients", "mobile") ? "COALESCE(p.mobile, '')" : "''";
+    $locationFallback = has_column($pdo, "patients", "location") ? "COALESCE(p.location, '')" : "''";
+    $addressFallback = has_column($pdo, "patients", "address")
+      ? "COALESCE(p.address, '')"
+      : (has_column($pdo, "patients", "location") ? "COALESCE(p.location, '')" : "''");
+
+    $selectCols = [
+      $idExpr,
+      $patientCodeExpr,
+      $patientIdExpr,
+      table_col_expr($pdo, "i", "ipd_admissions", "patient_name", $patientNameFallback),
+      table_col_expr($pdo, "i", "ipd_admissions", "age", $ageFallback),
+      table_col_expr($pdo, "i", "ipd_admissions", "gender", $genderFallback),
+      table_col_expr($pdo, "i", "ipd_admissions", "contact", $contactFallback),
+      table_col_expr($pdo, "i", "ipd_admissions", "ward", "'General'"),
+      table_col_expr($pdo, "i", "ipd_admissions", "bed_number", "''"),
+      table_col_expr($pdo, "i", "ipd_admissions", "diagnosis", "''"),
+      table_col_expr($pdo, "i", "ipd_admissions", "treating_doctor", "''"),
+      table_col_expr($pdo, "i", "ipd_admissions", "address", $addressFallback),
+      table_col_expr($pdo, "i", "ipd_admissions", "location", $locationFallback),
+      table_col_expr($pdo, "i", "ipd_admissions", "admission_date", "NULL"),
+      table_col_expr($pdo, "i", "ipd_admissions", "expected_discharge", "NULL"),
+      table_col_expr($pdo, "i", "ipd_admissions", "status", "'Admitted'"),
+      table_col_expr($pdo, "i", "ipd_admissions", "notes", "NULL"),
+    ];
+
+    $sql = "
+      SELECT
+        " . implode(",\n        ", $selectCols) . "
+      FROM ipd_admissions i
+      {$joinClause}
+      ORDER BY {$orderBy}
+      LIMIT {$limit}
+    ";
+    $stmt = $pdo->query($sql);
+    echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC));
+    exit;
+  } catch (Throwable $e) {
+    http_response_code(500);
+    echo json_encode(["message" => "Failed to load IPD admissions", "error" => $e->getMessage()]);
+    exit;
+  }
 }
 
 if ($method === "POST") {
-  ensure_ipd_schema($pdo);
-  $body = read_json_body();
-  $required = ["patient_name", "age", "treating_doctor"];
-  foreach ($required as $field) {
-    if (!isset($body[$field]) || trim((string)$body[$field]) === "") {
+  try {
+    ensure_ipd_schema($pdo);
+    $body = read_json_body();
+
+    $resolved = resolve_patient(
+      $pdo,
+      isset($body["patient_code"]) ? (string)$body["patient_code"] : null,
+      isset($body["patient_id"]) ? (string)$body["patient_id"] : null
+    );
+    if (!$resolved["ok"]) {
       http_response_code(400);
-      echo json_encode(["message" => "Missing field: $field"]);
+      echo json_encode(["message" => "Patient code not found in Patients table."]);
       exit;
     }
-  }
 
-  $resolved = resolve_patient(
-    $pdo,
-    isset($body["patient_code"]) ? (string)$body["patient_code"] : null,
-    isset($body["patient_id"]) ? (string)$body["patient_id"] : null
-  );
-  if (!$resolved["ok"]) {
-    http_response_code(400);
-    echo json_encode(["message" => "Patient code not found in Patients table."]);
+    if (has_column($pdo, "ipd_admissions", "treating_doctor")) {
+      $doctor = trim((string)($body["treating_doctor"] ?? ""));
+      if ($doctor === "") {
+        http_response_code(400);
+        echo json_encode(["message" => "Missing field: treating_doctor"]);
+        exit;
+      }
+    }
+
+    $id = next_ipd_id($pdo);
+    $columns = [];
+    $params = [];
+
+    $hasApptId = has_column($pdo, "ipd_admissions", "appt_id");
+    $hasIpdId = has_column($pdo, "ipd_admissions", "ipd_id");
+    $hasLegacyId = has_column($pdo, "ipd_admissions", "id");
+    $hasPatientCode = has_column($pdo, "ipd_admissions", "patient_code");
+    $hasPatientId = has_column($pdo, "ipd_admissions", "patient_id");
+
+    if ($hasIpdId) {
+      add_insert_col($columns, $params, "ipd_id", $id);
+    }
+
+    if ($hasApptId) {
+      $apptId = isset($body["appt_id"]) && trim((string)$body["appt_id"]) !== ""
+        ? trim((string)$body["appt_id"])
+        : latest_appointment_id_for_patient($pdo, (string)$resolved["patient_code"]);
+      if ($apptId === null && !is_column_nullable($pdo, "ipd_admissions", "appt_id")) {
+        http_response_code(400);
+        echo json_encode(["message" => "No linked appointment found for this patient."]);
+        exit;
+      }
+      add_insert_col($columns, $params, "appt_id", $apptId);
+    } elseif ($hasLegacyId) {
+      add_insert_col($columns, $params, "id", $id);
+    }
+
+    if ($hasPatientCode) {
+      add_insert_col($columns, $params, "patient_code", $resolved["patient_code"]);
+    }
+    if ($hasPatientId) {
+      add_insert_col($columns, $params, "patient_id", $resolved["patient_id"]);
+    }
+    if (has_column($pdo, "ipd_admissions", "patient_name")) {
+      $patientName = trim((string)($body["patient_name"] ?? ($resolved["name"] ?? "")));
+      add_insert_col($columns, $params, "patient_name", $patientName);
+    }
+    if (has_column($pdo, "ipd_admissions", "age")) {
+      $ageRaw = $body["age"] ?? $resolved["age"] ?? 0;
+      add_insert_col($columns, $params, "age", max(0, (int)$ageRaw));
+    }
+    if (has_column($pdo, "ipd_admissions", "gender")) {
+      add_insert_col($columns, $params, "gender", normalize_gender((string)($body["gender"] ?? $resolved["gender"] ?? "Male")));
+    }
+    if (has_column($pdo, "ipd_admissions", "contact")) {
+      $contact = isset($body["contact"]) ? trim((string)$body["contact"]) : trim((string)($resolved["mobile"] ?? ""));
+      add_insert_col($columns, $params, "contact", $contact);
+    }
+    if (has_column($pdo, "ipd_admissions", "ward")) {
+      add_insert_col($columns, $params, "ward", trim((string)($body["ward"] ?? "General")));
+    }
+    if (has_column($pdo, "ipd_admissions", "bed_number")) {
+      add_insert_col($columns, $params, "bed_number", isset($body["bed_number"]) ? trim((string)$body["bed_number"]) : null);
+    }
+    if (has_column($pdo, "ipd_admissions", "diagnosis")) {
+      add_insert_col($columns, $params, "diagnosis", isset($body["diagnosis"]) ? trim((string)$body["diagnosis"]) : null);
+    }
+    if (has_column($pdo, "ipd_admissions", "treating_doctor")) {
+      add_insert_col($columns, $params, "treating_doctor", trim((string)($body["treating_doctor"] ?? "")));
+    }
+    if (has_column($pdo, "ipd_admissions", "location")) {
+      $location = isset($body["location"]) ? trim((string)$body["location"]) : trim((string)($resolved["location"] ?? ""));
+      add_insert_col($columns, $params, "location", $location);
+    }
+    if (has_column($pdo, "ipd_admissions", "admission_date")) {
+      add_insert_col($columns, $params, "admission_date", normalize_date((string)($body["admission_date"] ?? "")) ?? date("Y-m-d"));
+    }
+    if (has_column($pdo, "ipd_admissions", "expected_discharge")) {
+      add_insert_col($columns, $params, "expected_discharge", normalize_date((string)($body["expected_discharge"] ?? "")));
+    }
+    if (has_column($pdo, "ipd_admissions", "status")) {
+      add_insert_col($columns, $params, "status", normalize_status((string)($body["status"] ?? "Admitted")));
+    }
+    if (has_column($pdo, "ipd_admissions", "notes")) {
+      add_insert_col($columns, $params, "notes", isset($body["notes"]) ? trim((string)$body["notes"]) : null);
+    }
+
+    if (count($columns) === 0) {
+      throw new RuntimeException("No writable columns found in ipd_admissions.");
+    }
+
+    $placeholders = array_map(static fn ($col) => ":" . $col, $columns);
+    $stmt = $pdo->prepare(
+      "INSERT INTO ipd_admissions (" . implode(", ", $columns) . ")
+       VALUES (" . implode(", ", $placeholders) . ")"
+    );
+    $stmt->execute($params);
+
+    $journalRefId = $id;
+    journal_activity(
+      $pdo,
+      $resolved["patient_code"] ?? null,
+      "ipd_admissions",
+      "CREATE",
+      "ipd_admissions",
+      $journalRefId,
+      [
+        "treating_doctor" => $body["treating_doctor"] ?? null,
+        "admission_date" => $params[":admission_date"] ?? null,
+        "status" => $body["status"] ?? "Admitted",
+      ]
+    );
+
+    echo json_encode(["ok" => true, "id" => $id]);
+    exit;
+  } catch (Throwable $e) {
+    http_response_code(500);
+    echo json_encode(["message" => "Failed to save IPD admission", "error" => $e->getMessage()]);
     exit;
   }
-
-  $id = uuid_v4();
-  $hasPatientCode = has_column($pdo, "ipd_admissions", "patient_code");
-  $hasPatientId = has_column($pdo, "ipd_admissions", "patient_id");
-  $hasIpdId = has_column($pdo, "ipd_admissions", "ipd_id");
-  $hasLegacyId = has_column($pdo, "ipd_admissions", "id");
-
-  $columns = [];
-  $params = [];
-  if ($hasIpdId) {
-    $columns[] = "ipd_id";
-    $params[":ipd_id"] = $id;
-  } elseif ($hasLegacyId) {
-    $columns[] = "id";
-    $params[":id"] = $id;
-  }
-  if ($hasPatientCode) {
-    $columns[] = "patient_code";
-    $params[":patient_code"] = $resolved["patient_code"];
-  }
-  if ($hasPatientId) {
-    $columns[] = "patient_id";
-    $params[":patient_id"] = $resolved["patient_id"];
-  }
-  $columns = array_merge($columns, [
-    "patient_name",
-    "age",
-    "gender",
-    "contact",
-    "ward",
-    "bed_number",
-    "diagnosis",
-    "treating_doctor",
-    "location",
-    "admission_date",
-    "expected_discharge",
-    "status",
-    "notes",
-  ]);
-
-  $params[":patient_name"] = trim((string)$body["patient_name"]);
-  $params[":age"] = max(0, (int)$body["age"]);
-  $params[":gender"] = normalize_gender((string)($body["gender"] ?? "Male"));
-  $params[":contact"] = isset($body["contact"]) && trim((string)$body["contact"]) !== "" ? trim((string)$body["contact"]) : null;
-  $params[":ward"] = trim((string)($body["ward"] ?? "General"));
-  $params[":bed_number"] = isset($body["bed_number"]) && trim((string)$body["bed_number"]) !== "" ? trim((string)$body["bed_number"]) : null;
-  $params[":diagnosis"] = isset($body["diagnosis"]) && trim((string)$body["diagnosis"]) !== "" ? trim((string)$body["diagnosis"]) : null;
-  $params[":treating_doctor"] = trim((string)$body["treating_doctor"]);
-  $params[":location"] = trim((string)($body["location"] ?? ""));
-  $params[":admission_date"] = normalize_date(isset($body["admission_date"]) ? (string)$body["admission_date"] : null) ?? date("Y-m-d");
-  $params[":expected_discharge"] = normalize_date(isset($body["expected_discharge"]) ? (string)$body["expected_discharge"] : null);
-  $params[":status"] = normalize_status((string)($body["status"] ?? "Admitted"));
-  $params[":notes"] = isset($body["notes"]) && trim((string)$body["notes"]) !== "" ? trim((string)$body["notes"]) : null;
-
-  $placeholders = array_map(static fn ($col) => ":" . $col, $columns);
-  $stmt = $pdo->prepare(
-    "INSERT INTO ipd_admissions (" . implode(", ", $columns) . ")
-     VALUES (" . implode(", ", $placeholders) . ")"
-  );
-  $stmt->execute($params);
-
-  echo json_encode(["ok" => true, "id" => $id]);
-  exit;
 }
 
 if ($method === "PUT") {
-  ensure_ipd_schema($pdo);
-  $id = isset($_GET["id"]) ? trim((string)$_GET["id"]) : "";
-  if ($id === "") {
-    http_response_code(400);
-    echo json_encode(["message" => "Missing id"]);
-    exit;
-  }
-
-  $idColumn = has_column($pdo, "ipd_admissions", "ipd_id")
-    ? "ipd_id"
-    : (has_column($pdo, "ipd_admissions", "id") ? "id" : null);
-  if ($idColumn === null) {
-    http_response_code(500);
-    echo json_encode(["message" => "IPD admissions identifier column not found."]);
-    exit;
-  }
-
-  $body = read_json_body();
-  $required = ["patient_name", "age", "treating_doctor"];
-  foreach ($required as $field) {
-    if (!isset($body[$field]) || trim((string)$body[$field]) === "") {
+  try {
+    ensure_ipd_schema($pdo);
+    $id = isset($_GET["id"]) ? trim((string)$_GET["id"]) : "";
+    if ($id === "") {
       http_response_code(400);
-      echo json_encode(["message" => "Missing field: $field"]);
+      echo json_encode(["message" => "Missing id"]);
       exit;
     }
-  }
 
-  $resolved = resolve_patient(
-    $pdo,
-    isset($body["patient_code"]) ? (string)$body["patient_code"] : null,
-    isset($body["patient_id"]) ? (string)$body["patient_id"] : null
-  );
-  if (!$resolved["ok"]) {
-    http_response_code(400);
-    echo json_encode(["message" => "Patient code not found in Patients table."]);
+    $idColumn = has_column($pdo, "ipd_admissions", "ipd_id")
+      ? "ipd_id"
+      : (has_column($pdo, "ipd_admissions", "appt_id")
+      ? "appt_id"
+      : (has_column($pdo, "ipd_admissions", "id") ? "id" : null));
+    if ($idColumn === null) {
+      http_response_code(500);
+      echo json_encode(["message" => "IPD admissions identifier column not found."]);
+      exit;
+    }
+
+    $body = read_json_body();
+    $resolved = resolve_patient(
+      $pdo,
+      isset($body["patient_code"]) ? (string)$body["patient_code"] : null,
+      isset($body["patient_id"]) ? (string)$body["patient_id"] : null
+    );
+    if (!$resolved["ok"]) {
+      http_response_code(400);
+      echo json_encode(["message" => "Patient code not found in Patients table."]);
+      exit;
+    }
+
+    $setParts = [];
+    $params = [":id" => $id];
+
+    if (has_column($pdo, "ipd_admissions", "patient_code")) {
+      add_set_col($setParts, $params, "patient_code", $resolved["patient_code"]);
+    }
+    if (has_column($pdo, "ipd_admissions", "patient_id")) {
+      add_set_col($setParts, $params, "patient_id", $resolved["patient_id"]);
+    }
+    if (has_column($pdo, "ipd_admissions", "patient_name")) {
+      add_set_col($setParts, $params, "patient_name", trim((string)($body["patient_name"] ?? ($resolved["name"] ?? ""))));
+    }
+    if (has_column($pdo, "ipd_admissions", "age")) {
+      add_set_col($setParts, $params, "age", max(0, (int)($body["age"] ?? $resolved["age"] ?? 0)));
+    }
+    if (has_column($pdo, "ipd_admissions", "gender")) {
+      add_set_col($setParts, $params, "gender", normalize_gender((string)($body["gender"] ?? $resolved["gender"] ?? "Male")));
+    }
+    if (has_column($pdo, "ipd_admissions", "contact")) {
+      $contact = isset($body["contact"]) ? trim((string)$body["contact"]) : trim((string)($resolved["mobile"] ?? ""));
+      add_set_col($setParts, $params, "contact", $contact);
+    }
+    if (has_column($pdo, "ipd_admissions", "ward")) {
+      add_set_col($setParts, $params, "ward", trim((string)($body["ward"] ?? "General")));
+    }
+    if (has_column($pdo, "ipd_admissions", "bed_number")) {
+      add_set_col($setParts, $params, "bed_number", isset($body["bed_number"]) ? trim((string)$body["bed_number"]) : null);
+    }
+    if (has_column($pdo, "ipd_admissions", "diagnosis")) {
+      add_set_col($setParts, $params, "diagnosis", isset($body["diagnosis"]) ? trim((string)$body["diagnosis"]) : null);
+    }
+    if (has_column($pdo, "ipd_admissions", "treating_doctor")) {
+      add_set_col($setParts, $params, "treating_doctor", trim((string)($body["treating_doctor"] ?? "")));
+    }
+    if (has_column($pdo, "ipd_admissions", "location")) {
+      $location = isset($body["location"]) ? trim((string)$body["location"]) : trim((string)($resolved["location"] ?? ""));
+      add_set_col($setParts, $params, "location", $location);
+    }
+    if (has_column($pdo, "ipd_admissions", "expected_discharge")) {
+      add_set_col($setParts, $params, "expected_discharge", normalize_date((string)($body["expected_discharge"] ?? "")));
+    }
+    if (has_column($pdo, "ipd_admissions", "status")) {
+      add_set_col($setParts, $params, "status", normalize_status((string)($body["status"] ?? "Admitted")));
+    }
+    if (has_column($pdo, "ipd_admissions", "notes")) {
+      add_set_col($setParts, $params, "notes", isset($body["notes"]) ? trim((string)$body["notes"]) : null);
+    }
+    if (has_column($pdo, "ipd_admissions", "updated_at")) {
+      $setParts[] = "updated_at = CURRENT_TIMESTAMP";
+    }
+
+    if (count($setParts) === 0) {
+      throw new RuntimeException("No updatable columns found in ipd_admissions.");
+    }
+
+    $stmt = $pdo->prepare(
+      "UPDATE ipd_admissions
+       SET " . implode(", ", $setParts) . "
+       WHERE {$idColumn} = :id"
+    );
+    $stmt->execute($params);
+
+    journal_activity(
+      $pdo,
+      $resolved["patient_code"] ?? null,
+      "ipd_admissions",
+      "UPDATE",
+      "ipd_admissions",
+      $id,
+      [
+        "treating_doctor" => $body["treating_doctor"] ?? null,
+        "expected_discharge" => $body["expected_discharge"] ?? null,
+        "status" => $body["status"] ?? null,
+      ]
+    );
+
+    echo json_encode(["ok" => true, "id" => $id]);
+    exit;
+  } catch (Throwable $e) {
+    http_response_code(500);
+    echo json_encode(["message" => "Failed to update IPD admission", "error" => $e->getMessage()]);
     exit;
   }
-
-  $hasPatientCode = has_column($pdo, "ipd_admissions", "patient_code");
-  $hasPatientId = has_column($pdo, "ipd_admissions", "patient_id");
-  $setParts = [];
-  $params = [":id" => $id];
-
-  if ($hasPatientCode) {
-    $setParts[] = "patient_code = :patient_code";
-    $params[":patient_code"] = $resolved["patient_code"];
-  }
-  if ($hasPatientId) {
-    $setParts[] = "patient_id = :patient_id";
-    $params[":patient_id"] = $resolved["patient_id"];
-  }
-
-  $setParts = array_merge($setParts, [
-    "patient_name = :patient_name",
-    "age = :age",
-    "gender = :gender",
-    "contact = :contact",
-    "ward = :ward",
-    "bed_number = :bed_number",
-    "diagnosis = :diagnosis",
-    "treating_doctor = :treating_doctor",
-    "location = :location",
-    "expected_discharge = :expected_discharge",
-    "status = :status",
-    "notes = :notes",
-    "updated_at = CURRENT_TIMESTAMP",
-  ]);
-
-  $params[":patient_name"] = trim((string)$body["patient_name"]);
-  $params[":age"] = max(0, (int)$body["age"]);
-  $params[":gender"] = normalize_gender((string)($body["gender"] ?? "Male"));
-  $params[":contact"] = isset($body["contact"]) && trim((string)$body["contact"]) !== "" ? trim((string)$body["contact"]) : null;
-  $params[":ward"] = trim((string)($body["ward"] ?? "General"));
-  $params[":bed_number"] = isset($body["bed_number"]) && trim((string)$body["bed_number"]) !== "" ? trim((string)$body["bed_number"]) : null;
-  $params[":diagnosis"] = isset($body["diagnosis"]) && trim((string)$body["diagnosis"]) !== "" ? trim((string)$body["diagnosis"]) : null;
-  $params[":treating_doctor"] = trim((string)$body["treating_doctor"]);
-  $params[":location"] = trim((string)($body["location"] ?? ""));
-  $params[":expected_discharge"] = normalize_date(isset($body["expected_discharge"]) ? (string)$body["expected_discharge"] : null);
-  $params[":status"] = normalize_status((string)($body["status"] ?? "Admitted"));
-  $params[":notes"] = isset($body["notes"]) && trim((string)$body["notes"]) !== "" ? trim((string)$body["notes"]) : null;
-
-  $stmt = $pdo->prepare(
-    "UPDATE ipd_admissions
-     SET " . implode(", ", $setParts) . "
-     WHERE {$idColumn} = :id"
-  );
-  $stmt->execute($params);
-
-  echo json_encode(["ok" => true, "id" => $id]);
-  exit;
 }
 
 if ($method === "DELETE") {
-  ensure_ipd_schema($pdo);
-  $id = isset($_GET["id"]) ? trim((string)$_GET["id"]) : "";
-  if ($id === "") {
-    http_response_code(400);
-    echo json_encode(["message" => "Missing id"]);
-    exit;
-  }
+  try {
+    ensure_ipd_schema($pdo);
+    $id = isset($_GET["id"]) ? trim((string)$_GET["id"]) : "";
+    if ($id === "") {
+      http_response_code(400);
+      echo json_encode(["message" => "Missing id"]);
+      exit;
+    }
 
-  $idColumn = has_column($pdo, "ipd_admissions", "ipd_id")
-    ? "ipd_id"
-    : (has_column($pdo, "ipd_admissions", "id") ? "id" : null);
-  if ($idColumn === null) {
+    $idColumn = has_column($pdo, "ipd_admissions", "ipd_id")
+      ? "ipd_id"
+      : (has_column($pdo, "ipd_admissions", "appt_id")
+      ? "appt_id"
+      : (has_column($pdo, "ipd_admissions", "id") ? "id" : null));
+    if ($idColumn === null) {
+      http_response_code(500);
+      echo json_encode(["message" => "IPD admissions identifier column not found."]);
+      exit;
+    }
+
+    $patientCode = null;
+    if (has_column($pdo, "ipd_admissions", "patient_code")) {
+      $findStmt = $pdo->prepare("SELECT patient_code FROM ipd_admissions WHERE {$idColumn} = :id LIMIT 1");
+      $findStmt->execute([":id" => $id]);
+      $existing = $findStmt->fetch(PDO::FETCH_ASSOC);
+      $patientCode = $existing["patient_code"] ?? null;
+    }
+
+    $stmt = $pdo->prepare("DELETE FROM ipd_admissions WHERE {$idColumn} = :id");
+    $stmt->execute([":id" => $id]);
+
+    journal_activity(
+      $pdo,
+      is_string($patientCode) ? $patientCode : null,
+      "ipd_admissions",
+      "DELETE",
+      "ipd_admissions",
+      $id
+    );
+
+    echo json_encode(["ok" => true, "id" => $id]);
+    exit;
+  } catch (Throwable $e) {
     http_response_code(500);
-    echo json_encode(["message" => "IPD admissions identifier column not found."]);
+    echo json_encode(["message" => "Failed to delete IPD admission", "error" => $e->getMessage()]);
     exit;
   }
-
-  $stmt = $pdo->prepare("DELETE FROM ipd_admissions WHERE {$idColumn} = :id");
-  $stmt->execute([":id" => $id]);
-  echo json_encode(["ok" => true, "id" => $id]);
-  exit;
 }
 
 http_response_code(405);

@@ -10,6 +10,7 @@ import { Link } from "react-router-dom";
 import { toast } from "@/hooks/use-toast";
 import { apiGet } from "@/lib/api";
 import { useQuery } from "@tanstack/react-query";
+import { todayISOInIST } from "@/lib/datetime";
 
 type PatientStatus = "Admitted" | "Outpatient" | "Discharged";
 type AppointmentStatus = "Confirmed" | "Pending" | "Cancelled";
@@ -124,6 +125,10 @@ const getInitials = (name: string) => {
 const Index = () => {
   const [patients, setPatients] = useState<Patient[]>([]);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const loggedInUser =
+    (typeof window !== "undefined" ? ((window as any).LoggedInUser as string | undefined) : undefined) ||
+    sessionStorage.getItem("pkd_auth_user") ||
+    "User";
 
   const { data: patientRows = [] } = useQuery({
     queryKey: ["dashboard-patient-count"],
@@ -187,7 +192,7 @@ const Index = () => {
     void loadDashboardLists();
   }, []);
 
-  const today = new Date().toISOString().split("T")[0];
+  const today = todayISOInIST();
   const todayAppointments = appointments.filter((a) => a.appointment_date === today);
 
   const patientsToday = patientRows.filter((row: any) => toDateOnly(row.registered_date) === today);
@@ -260,7 +265,7 @@ const Index = () => {
   );
 
   return (
-    <DashboardLayout title="Dashboard" subtitle="Welcome back, Leela Maria">
+    <DashboardLayout title="Dashboard" subtitle={`Welcome back, ${loggedInUser}`}>
       <div className="space-y-6">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {stats.map((stat) => (

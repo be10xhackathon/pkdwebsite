@@ -12,6 +12,7 @@ import { Search, Plus, Stethoscope, Clock3, UserRound, Pencil, Receipt, Trash2 }
 import { toast } from "@/hooks/use-toast";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import { useNavigate } from "react-router-dom";
+import { nowInIST, todayISOInIST } from "@/lib/datetime";
 
 interface PatientLite {
   patientId: string;
@@ -51,7 +52,7 @@ interface OPDVisit {
   status: "Waiting" | "In Consultation" | "Completed";
 }
 
-const todayIso = () => new Date().toISOString().split("T")[0];
+const todayIso = () => todayISOInIST();
 
 const emptyForm = {
   patient_code: "",
@@ -74,7 +75,7 @@ const normalizeDate = (value?: string) => {
 };
 
 const currentTimeCompact = () => {
-  const now = new Date();
+  const now = nowInIST();
   const hours24 = now.getHours();
   const minutes = String(now.getMinutes()).padStart(2, "0");
   const suffix = hours24 >= 12 ? "PM" : "AM";
@@ -379,6 +380,7 @@ const OPD = () => {
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead>OPD ID</TableHead>
                   <TableHead>Patient Code</TableHead>
                   <TableHead>Token</TableHead>
                   <TableHead>Patient</TableHead>
@@ -392,7 +394,8 @@ const OPD = () => {
               <TableBody>
                 {filtered.map((v) => (
                   <TableRow key={v.id}>
-                    <TableCell className="font-mono text-xs text-muted-foreground">{v.patient_code}</TableCell>
+                    <TableCell>{v.id}</TableCell>
+                    <TableCell>{v.patient_code}</TableCell>
                     <TableCell>{v.token_no}</TableCell>
                     <TableCell>{v.patient_name}</TableCell>
                     <TableCell>{v.doctor_name}</TableCell>

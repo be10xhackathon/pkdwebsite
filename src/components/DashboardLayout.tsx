@@ -1,9 +1,14 @@
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { AppSidebar } from "@/components/AppSidebar";
-import { Bell, Search } from "lucide-react";
-import { Input } from "@/components/ui/input";
+import { Bell } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 
 interface DashboardLayoutProps {
   children: React.ReactNode;
@@ -12,6 +17,36 @@ interface DashboardLayoutProps {
 }
 
 export function DashboardLayout({ children, title, subtitle }: DashboardLayoutProps) {
+  const sessionUser = typeof window !== "undefined" ? (sessionStorage.getItem("pkd_auth_user") || "") : "";
+  const initialsFromSession = typeof window !== "undefined" ? (sessionStorage.getItem("pkd_auth_initials") || "") : "";
+  const initialsFromGlobal = typeof window !== "undefined" ? ((window as any).LoggedInInitials || "") : "";
+  const avatarInitials = (initialsFromGlobal || initialsFromSession || sessionUser.slice(0, 2) || "AD")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "")
+    .slice(0, 4);
+
+  const handleLogout = () => {
+    if (typeof window !== "undefined") {
+      const confirmed = window.confirm("Are you sure you want to logout?");
+      if (!confirmed) {
+        return;
+      }
+
+      window.LoggedInUser = "";
+      (window as any).LoggedInInitials = "";
+      sessionStorage.removeItem("pkd_auth_ok");
+      sessionStorage.removeItem("pkd_auth_user");
+      sessionStorage.removeItem("pkd_auth_initials");
+      window.dispatchEvent(new CustomEvent("pkd:logout"));
+      window.alert("You're successfully logged out.");
+      window.close();
+      if (!window.closed) {
+        window.open("", "_self");
+        window.close();
+      }
+    }
+  };
+
   return (
     <SidebarProvider>
       <div className="min-h-screen flex w-full">
@@ -26,22 +61,28 @@ export function DashboardLayout({ children, title, subtitle }: DashboardLayoutPr
               </div>
             </div>
             <div className="flex items-center gap-3">
-              <div className="relative hidden md:block">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                <Input
-                  placeholder="Search..."
-                  className="pl-9 w-64 bg-muted/50 border-none"
-                />
-              </div>
               <Button variant="ghost" size="icon" className="relative">
                 <Bell className="h-4 w-4" />
                 <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-destructive" />
               </Button>
-              <Avatar className="h-8 w-8">
-                <AvatarFallback className="bg-primary text-primary-foreground text-xs font-semibold">
-                  DR
-                </AvatarFallback>
-              </Avatar>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    className="rounded-full focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
+                    aria-label="User menu"
+                  >
+                    <Avatar className="h-8 w-8">
+                      <AvatarFallback className="bg-primary text-primary-foreground text-xs font-semibold">
+                        {avatarInitials}
+                      </AvatarFallback>
+                    </Avatar>
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onClick={handleLogout}>Logout</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
           </header>
           <main className="flex-1 p-4 md:p-6 overflow-auto">{children}</main>

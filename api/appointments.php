@@ -1,6 +1,9 @@
 <?php
+date_default_timezone_set('Asia/Kolkata');
 header("Content-Type: application/json");
 require __DIR__ . "/db.php";
+require_once __DIR__ . "/journal.php";
+require_once __DIR__ . "/patient-code-sequence.php";
 
 function build_initials(string $name): string {
   $trimmed = trim($name);
@@ -13,13 +16,6 @@ function build_initials(string $name): string {
     }
   }
   return substr($initials ?: "PT", 0, 8);
-}
-
-function next_patient_code(PDO $pdo): string {
-  $stmt = $pdo->query("SELECT COALESCE(MAX(CAST(SUBSTRING_INDEX(patient_code, '-', -1) AS UNSIGNED)), 0) + 1 AS next_num FROM patients");
-  $row = $stmt->fetch();
-  $nextNum = isset($row["next_num"]) ? (int)$row["next_num"] : 1;
-  return "PT-" . str_pad((string)$nextNum, 4, "0", STR_PAD_LEFT);
 }
 
 function uuid_v4(): string {
@@ -64,7 +60,142 @@ function column_exists(PDO $pdo, string $table, string $column): bool {
   return ((int)($row["c"] ?? 0)) > 0;
 }
 
+function appointment_id_column(PDO $pdo): string {
+  if (column_exists($pdo, "appointments", "appt_id")) return "appt_id";
+  if (column_exists($pdo, "appointments", "id")) return "id";
+  throw new RuntimeException("No appointment identifier column found.");
+}
+
+function next_appointment_id(PDO $pdo): string {
+  $idCol = appointment_id_column($pdo);
+  $stmt = $pdo->query(
+    "SELECT MAX(CAST(SUBSTRING_INDEX({$idCol}, '-', -1) AS UNSIGNED)) AS max_no
+     FROM appointments
+     WHERE {$idCol} REGEXP '^APP-[0-9]+$'"
+  );
+  $row = $stmt->fetch(PDO::FETCH_ASSOC);
+  $maxNo = (int)($row["max_no"] ?? 0);
+  $next = max(1000, $maxNo) + 1;
+  return "APP-" . $next;
+}
+
+function table_exists(PDO $pdo, string $table): bool {
+  $stmt = $pdo->query("SHOW TABLES LIKE " . $pdo->quote($table));
+  return $stmt->fetch() !== false;
+}
+
+function update_fk_references(PDO $pdo, string $parentTable, string $parentColumn, string $oldValue, string $newValue): void {
+  $stmt = $pdo->prepare(
+    "SELECT TABLE_NAME, COLUMN_NAME
+     FROM information_schema.KEY_COLUMN_USAGE
+     WHERE TABLE_SCHEMA = DATABASE()
+       AND REFERENCED_TABLE_NAME = :table_name
+       AND REFERENCED_COLUMN_NAME = :column_name"
+  );
+  $stmt->execute([
+    ":table_name" => $parentTable,
+    ":column_name" => $parentColumn,
+  ]);
+  $refs = $stmt->fetchAll(PDO::FETCH_ASSOC);
+  foreach ($refs as $ref) {
+    $table = (string)($ref["TABLE_NAME"] ?? "");
+    $column = (string)($ref["COLUMN_NAME"] ?? "");
+    if ($table === "" || $column === "") continue;
+    if (!table_exists($pdo, $table) || !column_exists($pdo, $table, $column)) continue;
+    $up = $pdo->prepare("UPDATE {$table} SET {$column} = :new_id WHERE {$column} = :old_id");
+    $up->execute([":new_id" => $newValue, ":old_id" => $oldValue]);
+  }
+}
+
+function normalize_appointment_ids(PDO $pdo): array {
+  $idCol = appointment_id_column($pdo);
+
+  $meta = $pdo->prepare(
+    "SELECT COLUMN_TYPE, IS_NULLABLE
+     FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE()
+       AND TABLE_NAME = 'appointments'
+       AND COLUMN_NAME = :col
+     LIMIT 1"
+  );
+  $meta->execute([":col" => $idCol]);
+  $m = $meta->fetch(PDO::FETCH_ASSOC);
+  $colType = strtolower((string)($m["COLUMN_TYPE"] ?? ""));
+  $isNullable = strtoupper((string)($m["IS_NULLABLE"] ?? "NO")) === "YES";
+  if (strpos($colType, "char") === false && strpos($colType, "text") === false) {
+    $pdo->exec("ALTER TABLE appointments MODIFY COLUMN {$idCol} VARCHAR(64) " . ($isNullable ? "NULL" : "NOT NULL"));
+  }
+
+  $orderBy = "appointment_date ASC, appointment_time ASC";
+  if (!column_exists($pdo, "appointments", "appointment_date")) $orderBy = "1 ASC";
+  $orderBy .= ", {$idCol} ASC";
+  $rows = $pdo->query("SELECT {$idCol} AS id_value FROM appointments ORDER BY {$orderBy}")->fetchAll(PDO::FETCH_ASSOC);
+
+  $maps = [];
+  $counter = 1001;
+  foreach ($rows as $row) {
+    $old = isset($row["id_value"]) ? (string)$row["id_value"] : "";
+    $new = "APP-" . $counter;
+    $counter += 1;
+    if (trim($old) === $new) continue;
+    $maps[] = ["old" => $old, "new" => $new];
+  }
+
+  $changed = 0;
+  if (count($maps) > 0) {
+    $pdo->beginTransaction();
+    try {
+      foreach ($maps as $map) {
+        $old = $map["old"];
+        $new = $map["new"];
+        $stmt = $pdo->prepare("UPDATE appointments SET {$idCol} = :new_id WHERE {$idCol} = :old_id");
+        $stmt->execute([":new_id" => $new, ":old_id" => $old]);
+        $changed += (int)$stmt->rowCount();
+
+        update_fk_references($pdo, "appointments", $idCol, $old, $new);
+
+        if (table_exists($pdo, "bills_master") && column_exists($pdo, "bills_master", "appointment_id")) {
+          $billStmt = $pdo->prepare("UPDATE bills_master SET appointment_id = :new_id WHERE appointment_id = :old_id");
+          $billStmt->execute([":new_id" => $new, ":old_id" => $old]);
+        }
+        if (table_exists($pdo, "opd_visits") && column_exists($pdo, "opd_visits", "appt_id")) {
+          $opdStmt = $pdo->prepare("UPDATE opd_visits SET appt_id = :new_id WHERE appt_id = :old_id");
+          $opdStmt->execute([":new_id" => $new, ":old_id" => $old]);
+        }
+        if (table_exists($pdo, "ipd_admissions") && column_exists($pdo, "ipd_admissions", "appt_id")) {
+          $ipdStmt = $pdo->prepare("UPDATE ipd_admissions SET appt_id = :new_id WHERE appt_id = :old_id");
+          $ipdStmt->execute([":new_id" => $new, ":old_id" => $old]);
+        }
+        if (table_exists($pdo, "patient_journal") && column_exists($pdo, "patient_journal", "reference_id")) {
+          $jr = $pdo->prepare(
+            "UPDATE patient_journal
+             SET reference_id = :new_id
+             WHERE module_name = 'appointments'
+               AND reference_table = 'appointments'
+               AND reference_id = :old_id"
+          );
+          $jr->execute([":new_id" => $new, ":old_id" => $old]);
+        }
+      }
+      $pdo->commit();
+    } catch (Throwable $e) {
+      if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+      }
+      throw $e;
+    }
+  }
+
+  return [
+    "id_column" => $idCol,
+    "rows_changed" => $changed,
+    "mappings" => $maps,
+  ];
+}
+
 function ensure_patients_master_and_appointments_schema(PDO $pdo): void {
+  $patientsHasId = column_exists($pdo, "patients", "id");
+
   // Ensure appointments.patient_code FK points to patients.patient_code.
   $fkStmt = $pdo->query("SELECT CONSTRAINT_NAME, REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='appointments' AND COLUMN_NAME='patient_code' AND REFERENCED_TABLE_NAME='patients' LIMIT 1");
   $fkRow = $fkStmt->fetch();
@@ -75,7 +206,9 @@ function ensure_patients_master_and_appointments_schema(PDO $pdo): void {
   }
 
   // Convert any appointment links still using patients.id to patients.patient_code.
-  $pdo->exec("UPDATE appointments a INNER JOIN patients p ON a.patient_code = p.id SET a.patient_code = p.patient_code");
+  if ($patientsHasId) {
+    $pdo->exec("UPDATE appointments a INNER JOIN patients p ON a.patient_code = p.id SET a.patient_code = p.patient_code");
+  }
   $pdo->exec("ALTER TABLE appointments MODIFY patient_code VARCHAR(32) NULL");
 
   $fkStmtAfter = $pdo->query("SELECT CONSTRAINT_NAME, REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='appointments' AND COLUMN_NAME='patient_code' AND REFERENCED_TABLE_NAME='patients' LIMIT 1");
@@ -86,7 +219,7 @@ function ensure_patients_master_and_appointments_schema(PDO $pdo): void {
 
   // Make patients.patient_code the primary key (master key), keep id as unique for compatibility.
   $pkColumns = get_primary_key_columns($pdo, "patients");
-  if (!(count($pkColumns) === 1 && $pkColumns[0] === "patient_code")) {
+  if (!(count($pkColumns) === 1 && $pkColumns[0] === "patient_code") && $patientsHasId) {
     if (!has_unique_index_on_column($pdo, "patients", "id")) {
       $pdo->exec("ALTER TABLE patients ADD UNIQUE KEY uk_patients_id (id)");
     }
@@ -103,27 +236,38 @@ function ensure_patients_master_and_appointments_schema(PDO $pdo): void {
 }
 
 if ($_SERVER["REQUEST_METHOD"] === "GET") {
-  $limit = isset($_GET["limit"]) ? max(1, min(200, (int)$_GET["limit"])) : 50;
-  $stmt = $pdo->query("SELECT
-      a.id,
-      a.patient_code,
-      p.name AS patient_name,
-      p.age AS patient_age,
-      p.gender AS patient_gender,
-      p.location AS location,
-      a.doctor_name,
-      a.appointment_date,
-      a.appointment_time,
-      a.appointment_type,
-      a.status,
-      a.created_at,
-      a.updated_at
-    FROM appointments a
-    LEFT JOIN patients p ON p.patient_code = a.patient_code
-    ORDER BY a.created_at DESC
-    LIMIT " . $limit);
-  $rows = $stmt->fetchAll();
-  echo json_encode($rows);
+  try {
+    if ((string)($_GET["action"] ?? "") === "normalize_appt_ids") {
+      $result = normalize_appointment_ids($pdo);
+      echo json_encode(["ok" => true] + $result);
+      exit;
+    }
+    $idCol = appointment_id_column($pdo);
+    $limit = isset($_GET["limit"]) ? max(1, min(200, (int)$_GET["limit"])) : 50;
+    $stmt = $pdo->query("SELECT
+        a.{$idCol} AS id,
+        a.patient_code,
+        p.name AS patient_name,
+        p.age AS patient_age,
+        p.gender AS patient_gender,
+        p.location AS location,
+        a.doctor_name,
+        a.appointment_date,
+        a.appointment_time,
+        a.appointment_type,
+        a.status,
+        a.created_at,
+        a.updated_at
+      FROM appointments a
+      LEFT JOIN patients p ON p.patient_code = a.patient_code
+      ORDER BY a.created_at DESC
+      LIMIT " . $limit);
+    $rows = $stmt->fetchAll();
+    echo json_encode($rows);
+  } catch (Throwable $e) {
+    http_response_code(500);
+    echo json_encode(["message" => "Failed to load appointments", "error" => $e->getMessage()]);
+  }
   exit;
 }
 
@@ -152,7 +296,8 @@ if ($_SERVER["REQUEST_METHOD"] === "PUT") {
   }
 
   try {
-    $findAppointment = $pdo->prepare("SELECT id, patient_code FROM appointments WHERE id = :id LIMIT 1");
+    $idCol = appointment_id_column($pdo);
+    $findAppointment = $pdo->prepare("SELECT {$idCol} AS id, patient_code FROM appointments WHERE {$idCol} = :id LIMIT 1");
     $findAppointment->execute([":id" => $id]);
     $appointment = $findAppointment->fetch();
     if (!$appointment) {
@@ -175,7 +320,7 @@ if ($_SERVER["REQUEST_METHOD"] === "PUT") {
           appointment_type = :appointment_type,
           status = :status,
           updated_at = CURRENT_TIMESTAMP
-      WHERE id = :id");
+      WHERE {$idCol} = :id");
     $updateAppointment->execute([
       ":id" => $id,
       ":doctor_name" => trim((string)$body["doctor_name"]),
@@ -196,7 +341,36 @@ if ($_SERVER["REQUEST_METHOD"] === "PUT") {
         ":location" => isset($body["location"]) && trim((string)$body["location"]) !== "" ? trim((string)$body["location"]) : null,
         ":patient_code" => $patientCode,
       ]);
+
+      journal_activity(
+        $pdo,
+        $patientCode,
+        "patients",
+        "UPDATE_PROFILE_FROM_APPOINTMENT",
+        "patients",
+        $patientCode,
+        [
+          "patient_name" => $body["patient_name"] ?? null,
+          "location" => $body["location"] ?? null,
+        ]
+      );
     }
+
+    journal_activity(
+      $pdo,
+      $patientCode,
+      "appointments",
+      "UPDATE",
+      "appointments",
+      $id,
+      [
+        "doctor_name" => $body["doctor_name"] ?? null,
+        "appointment_date" => $body["appointment_date"] ?? null,
+        "appointment_time" => $body["appointment_time"] ?? null,
+        "appointment_type" => $body["appointment_type"] ?? null,
+        "status" => $body["status"] ?? null,
+      ]
+    );
 
     echo json_encode(["ok" => true, "id" => $id, "patient_code" => $patientCode]);
   } catch (Throwable $e) {
@@ -225,6 +399,8 @@ foreach ($required as $k) {
 try {
   ensure_patients_master_and_appointments_schema($pdo);
   $pdo->exec("LOCK TABLES patients WRITE, appointments WRITE");
+  $createdNewPatient = false;
+  $newPatientDetails = null;
 
   $patientName = trim((string)$body["patient_name"]);
   $location = trim((string)$body["location"]);
@@ -237,13 +413,15 @@ try {
   $patientGender = in_array($patientGenderRaw, $allowedGenders, true) ? $patientGenderRaw : "Male";
 
   $patient = false;
+  $patientsHasId = column_exists($pdo, "patients", "id");
+  $patientSelect = $patientsHasId ? "id, patient_code" : "patient_code";
   if ($mobile !== null && $mobile !== "") {
-    $findByMobile = $pdo->prepare("SELECT id, patient_code FROM patients WHERE mobile = :mobile ORDER BY created_at DESC LIMIT 1");
+    $findByMobile = $pdo->prepare("SELECT {$patientSelect} FROM patients WHERE mobile = :mobile ORDER BY created_at DESC LIMIT 1");
     $findByMobile->execute([":mobile" => $mobile]);
     $patient = $findByMobile->fetch();
   }
   if (!$patient) {
-    $findByNameLocation = $pdo->prepare("SELECT id, patient_code FROM patients WHERE name = :name AND location = :location ORDER BY created_at DESC LIMIT 1");
+    $findByNameLocation = $pdo->prepare("SELECT {$patientSelect} FROM patients WHERE name = :name AND location = :location ORDER BY created_at DESC LIMIT 1");
     $findByNameLocation->execute([
       ":name" => $patientName,
       ":location" => $location,
@@ -256,12 +434,17 @@ try {
   } else {
     $patientId = uuid_v4();
     $newPatientCode = next_patient_code($pdo);
-    $insertPatient = $pdo->prepare("INSERT INTO patients
-      (id, patient_code, name, age, gender, mobile, location, status, registered_date, initials)
-      VALUES (:id, :patient_code, :name, :age, :gender, :mobile, :location, :status, :registered_date, :initials)");
+    if ($patientsHasId) {
+      $insertPatient = $pdo->prepare("INSERT INTO patients
+        (id, patient_code, name, age, gender, mobile, location, status, registered_date, initials)
+        VALUES (:id, :patient_code, :name, :age, :gender, :mobile, :location, :status, :registered_date, :initials)");
+    } else {
+      $insertPatient = $pdo->prepare("INSERT INTO patients
+        (patient_code, name, age, gender, mobile, location, status, registered_date, initials)
+        VALUES (:patient_code, :name, :age, :gender, :mobile, :location, :status, :registered_date, :initials)");
+    }
     try {
-      $insertPatient->execute([
-        ":id" => $patientId,
+      $insertParams = [
         ":patient_code" => $newPatientCode,
         ":name" => $patientName,
         ":age" => $patientAge,
@@ -271,8 +454,20 @@ try {
         ":status" => "Outpatient",
         ":registered_date" => $appointmentDate,
         ":initials" => build_initials($patientName),
-      ]);
+      ];
+      if ($patientsHasId) {
+        $insertParams[":id"] = $patientId;
+      }
+      $insertPatient->execute($insertParams);
       $appointmentPatientCode = $newPatientCode;
+      $createdNewPatient = true;
+      $newPatientDetails = [
+        "name" => $patientName,
+        "age" => $patientAge,
+        "gender" => $patientGender,
+        "mobile" => $mobile,
+        "location" => $location,
+      ];
     } catch (Throwable $insertPatientError) {
       // If mobile already exists, reuse that patient instead of failing appointment creation.
       if ($mobile !== null && $mobile !== "") {
@@ -306,9 +501,10 @@ try {
     ":patient_code" => $appointmentPatientCode,
   ]);
 
-  $id = uuid_v4();
+  $idCol = appointment_id_column($pdo);
+  $id = next_appointment_id($pdo);
   $sql = "INSERT INTO appointments
-  (id, patient_code, doctor_name, appointment_date, appointment_time, appointment_type, status)
+  ({$idCol}, patient_code, doctor_name, appointment_date, appointment_time, appointment_type, status)
   VALUES (:id,:patient_code,:doctor_name,:appointment_date,:appointment_time,:appointment_type,:status)";
   $stmt = $pdo->prepare($sql);
   $stmt->execute([
@@ -322,6 +518,32 @@ try {
   ]);
 
   $pdo->exec("UNLOCK TABLES");
+  if ($createdNewPatient) {
+    journal_activity(
+      $pdo,
+      $appointmentPatientCode,
+      "patients",
+      "CREATE",
+      "patients",
+      $appointmentPatientCode,
+      $newPatientDetails
+    );
+  }
+  journal_activity(
+    $pdo,
+    $appointmentPatientCode,
+    "appointments",
+    "CREATE",
+    "appointments",
+    $id,
+    [
+      "doctor_name" => $body["doctor_name"] ?? null,
+      "appointment_date" => $appointmentDate,
+      "appointment_time" => $body["appointment_time"] ?? null,
+      "appointment_type" => $body["appointment_type"] ?? null,
+      "status" => $body["status"] ?? null,
+    ]
+  );
   echo json_encode(["ok" => true, "id" => $id, "patient_code" => $appointmentPatientCode]);
 } catch (Throwable $e) {
   try {

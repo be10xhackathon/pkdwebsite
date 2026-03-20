@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { pool, query } from "./db.js";
 
 dotenv.config({ path: fileURLToPath(new URL("./.env", import.meta.url)) });
+process.env.TZ = "Asia/Kolkata";
 
 const app = express();
 const port = Number.parseInt(process.env.API_PORT || "3001", 10);
@@ -24,6 +25,19 @@ const toNumber = (value, fallback = 0) => {
   return Number.isFinite(parsed) ? parsed : fallback;
 };
 
+const todayIsoIst = () => {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  return `${map.year}-${map.month}-${map.day}`;
+};
+
+const todayCompactIst = () => todayIsoIst().replace(/-/g, "");
+
 const hasColumn = async (tableName, columnName) => {
   const rows = await query(
     `SELECT 1
@@ -36,6 +50,17 @@ const hasColumn = async (tableName, columnName) => {
   );
   return rows.length > 0;
 };
+
+const firstExistingColumn = async (tableName, candidates) => {
+  for (const column of candidates) {
+    // eslint-disable-next-line no-await-in-loop
+    if (await hasColumn(tableName, column)) return column;
+  }
+  return null;
+};
+
+const shortId = (length = 25) => randomUUID().replace(/-/g, "").slice(0, length);
+const prefixedId = (prefix) => `${prefix}-${shortId(18).toUpperCase()}`;
 
 const ensureColumn = async (tableName, columnName, columnDefinition) => {
   const exists = await hasColumn(tableName, columnName);
@@ -264,12 +289,14 @@ const ensureSchema = async () => {
       category VARCHAR(100) NULL,
       description TEXT NULL,
       fee_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+      gst DECIMAL(5,2) NOT NULL DEFAULT 0.00,
       duration_minutes INT NULL,
       status ENUM('Active','Inactive') NOT NULL DEFAULT 'Active',
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
     )
   `);
+  await ensureColumn("services", "gst", "DECIMAL(5,2) NOT NULL DEFAULT 0.00");
 
   await query(`
     CREATE TABLE IF NOT EXISTS bills_master (
@@ -474,7 +501,7 @@ app.get("/api/health", async (_req, res) => {
 app.get("/api/services", async (_req, res) => {
   try {
     const rows = await query(`
-      SELECT service_id, service_code, service_name, category, fee_amount, created_at, updated_at
+      SELECT service_id, service_code, service_name, category, fee_amount, gst, created_at, updated_at
       FROM services
       ORDER BY service_code
     `);
@@ -797,19 +824,21 @@ app.delete("/api/appointments/:id", async (req, res) => {
 
 app.get("/api/ipd-admissions", async (_req, res) => {
   try {
+    const ipdIdColumn = (await firstExistingColumn("ipd_admissions", ["ipd_id", "appt_id", "id"])) || "ipd_id";
     const hasPatientCode = await hasColumn("ipd_admissions", "patient_code");
     const hasPatientId = await hasColumn("ipd_admissions", "patient_id");
+    const patientsHasId = await hasColumn("patients", "id");
     const joinClause = hasPatientCode
       ? "LEFT JOIN patients p ON p.patient_code = i.patient_code"
-      : hasPatientId
+      : hasPatientId && patientsHasId
       ? "LEFT JOIN patients p ON p.id = i.patient_id"
       : "";
 
     const rows = await query(`
       SELECT
-        i.id,
+        i.${ipdIdColumn} AS id,
         ${hasPatientCode ? "i.patient_code" : "COALESCE(p.patient_code, NULL) AS patient_code"},
-        ${hasPatientId ? "i.patient_id" : "COALESCE(p.id, NULL) AS patient_id"},
+        ${hasPatientId ? "i.patient_id" : patientsHasId ? "COALESCE(p.id, NULL) AS patient_id" : "NULL AS patient_id"},
         i.patient_name,
         i.age,
         i.gender,
@@ -825,7 +854,7 @@ app.get("/api/ipd-admissions", async (_req, res) => {
         i.notes
       FROM ipd_admissions i
       ${joinClause}
-      ORDER BY i.admission_date DESC, i.created_at DESC
+      ORDER BY i.admission_date DESC, i.${ipdIdColumn} DESC
     `);
     res.json(rows);
   } catch (error) {
@@ -836,11 +865,14 @@ app.get("/api/ipd-admissions", async (_req, res) => {
 app.post("/api/ipd-admissions", async (req, res) => {
   try {
     const payload = req.body || {};
-    const id = payload.id || randomUUID();
+    const id = payload.id || prefixedId("IPD");
+    const ipdIdColumn = (await firstExistingColumn("ipd_admissions", ["ipd_id", "id"])) || "ipd_id";
+    const hasApptId = await hasColumn("ipd_admissions", "appt_id");
 
     let patientCode = toNullableText(payload.patient_code);
     const patientIdInput = toNullableText(payload.patient_id);
-    if (!patientCode && patientIdInput) {
+    const patientsHasId = await hasColumn("patients", "id");
+    if (!patientCode && patientIdInput && patientsHasId) {
       const codeRows = await query(`SELECT patient_code FROM patients WHERE id = ? LIMIT 1`, [patientIdInput]);
       patientCode = codeRows[0]?.patient_code || null;
     }
@@ -848,21 +880,25 @@ app.post("/api/ipd-admissions", async (req, res) => {
       return res.status(400).json({ message: "Patient code is required." });
     }
 
-    const patientRows = await query(`SELECT id, patient_code FROM patients WHERE patient_code = ? LIMIT 1`, [patientCode]);
+    const patientRows = await query(`SELECT ${patientsHasId ? "id, " : ""}patient_code FROM patients WHERE patient_code = ? LIMIT 1`, [patientCode]);
     if (!patientRows.length) {
       return res.status(400).json({ message: "Patient code not found in Patients table." });
     }
-    const patientId = patientRows[0].id;
+    const patientId = patientsHasId ? patientRows[0].id : null;
     const hasPatientCode = await hasColumn("ipd_admissions", "patient_code");
     const hasPatientId = await hasColumn("ipd_admissions", "patient_id");
 
-    const columns = ["id"];
+    const columns = [ipdIdColumn];
     const values = [id];
+    if (hasApptId) {
+      columns.push("appt_id");
+      values.push(toNullableText(payload.appt_id));
+    }
     if (hasPatientCode) {
       columns.push("patient_code");
       values.push(patientCode);
     }
-    if (hasPatientId) {
+    if (hasPatientId && patientId) {
       columns.push("patient_id");
       values.push(patientId);
     }
@@ -913,10 +949,13 @@ app.put("/api/ipd-admissions/:id", async (req, res) => {
   try {
     const { id } = req.params;
     const payload = req.body || {};
+    const ipdIdColumn = await firstExistingColumn("ipd_admissions", ["ipd_id", "appt_id", "id"]);
+    if (!ipdIdColumn) return res.status(500).json({ message: "IPD identifier column not found." });
 
     let patientCode = toNullableText(payload.patient_code);
     const patientIdInput = toNullableText(payload.patient_id);
-    if (!patientCode && patientIdInput) {
+    const patientsHasId = await hasColumn("patients", "id");
+    if (!patientCode && patientIdInput && patientsHasId) {
       const codeRows = await query(`SELECT patient_code FROM patients WHERE id = ? LIMIT 1`, [patientIdInput]);
       patientCode = codeRows[0]?.patient_code || null;
     }
@@ -924,11 +963,11 @@ app.put("/api/ipd-admissions/:id", async (req, res) => {
       return res.status(400).json({ message: "Patient code is required." });
     }
 
-    const patientRows = await query(`SELECT id, patient_code FROM patients WHERE patient_code = ? LIMIT 1`, [patientCode]);
+    const patientRows = await query(`SELECT ${patientsHasId ? "id, " : ""}patient_code FROM patients WHERE patient_code = ? LIMIT 1`, [patientCode]);
     if (!patientRows.length) {
       return res.status(400).json({ message: "Patient code not found in Patients table." });
     }
-    const patientId = patientRows[0].id;
+    const patientId = patientsHasId ? patientRows[0].id : null;
     const hasPatientCode = await hasColumn("ipd_admissions", "patient_code");
     const hasPatientId = await hasColumn("ipd_admissions", "patient_id");
 
@@ -938,7 +977,7 @@ app.put("/api/ipd-admissions/:id", async (req, res) => {
       setParts.push("patient_code = ?");
       values.push(patientCode);
     }
-    if (hasPatientId) {
+    if (hasPatientId && patientId) {
       setParts.push("patient_id = ?");
       values.push(patientId);
     }
@@ -975,7 +1014,7 @@ app.put("/api/ipd-admissions/:id", async (req, res) => {
     await query(
       `UPDATE ipd_admissions
        SET ${setParts.join(", ")}
-       WHERE id = ?`,
+       WHERE ${ipdIdColumn} = ?`,
       values
     );
 
@@ -988,7 +1027,9 @@ app.put("/api/ipd-admissions/:id", async (req, res) => {
 app.delete("/api/ipd-admissions/:id", async (req, res) => {
   try {
     const { id } = req.params;
-    await query(`DELETE FROM ipd_admissions WHERE id = ?`, [id]);
+    const ipdIdColumn = await firstExistingColumn("ipd_admissions", ["ipd_id", "appt_id", "id"]);
+    if (!ipdIdColumn) return res.status(500).json({ message: "IPD identifier column not found." });
+    await query(`DELETE FROM ipd_admissions WHERE ${ipdIdColumn} = ?`, [id]);
     res.json({ ok: true });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -997,19 +1038,21 @@ app.delete("/api/ipd-admissions/:id", async (req, res) => {
 
 app.get("/api/opd-visits", async (_req, res) => {
   try {
+    const opdIdColumn = (await firstExistingColumn("opd_visits", ["opt_id", "appt_id", "opd_id", "id"])) || "opt_id";
     const hasPatientCode = await hasColumn("opd_visits", "patient_code");
     const hasPatientId = await hasColumn("opd_visits", "patient_id");
+    const patientsHasId = await hasColumn("patients", "id");
     const joinClause = hasPatientCode
       ? "LEFT JOIN patients p ON p.patient_code = o.patient_code"
-      : hasPatientId
+      : hasPatientId && patientsHasId
       ? "LEFT JOIN patients p ON p.id = o.patient_id"
       : "";
 
     const rows = await query(`
       SELECT
-        o.id,
+        o.${opdIdColumn} AS id,
         ${hasPatientCode ? "o.patient_code" : "COALESCE(p.patient_code, NULL) AS patient_code"},
-        ${hasPatientId ? "o.patient_id" : "COALESCE(p.id, NULL) AS patient_id"},
+        ${hasPatientId ? "o.patient_id" : patientsHasId ? "COALESCE(p.id, NULL) AS patient_id" : "NULL AS patient_id"},
         o.patient_name,
         o.age,
         o.gender,
@@ -1021,7 +1064,7 @@ app.get("/api/opd-visits", async (_req, res) => {
         o.status
       FROM opd_visits o
       ${joinClause}
-      ORDER BY o.visit_date DESC, o.created_at DESC
+      ORDER BY o.visit_date DESC, o.${opdIdColumn} DESC
     `);
     res.json(rows);
   } catch (error) {
@@ -1032,11 +1075,14 @@ app.get("/api/opd-visits", async (_req, res) => {
 app.post("/api/opd-visits", async (req, res) => {
   try {
     const payload = req.body || {};
-    const id = payload.id || randomUUID();
+    const id = payload.id || prefixedId("OPD");
+    const opdIdColumn = (await firstExistingColumn("opd_visits", ["opt_id", "opd_id", "id"])) || "opt_id";
+    const hasApptId = await hasColumn("opd_visits", "appt_id");
 
     let patientCode = toNullableText(payload.patient_code);
     const patientIdInput = toNullableText(payload.patient_id);
-    if (!patientCode && patientIdInput) {
+    const patientsHasId = await hasColumn("patients", "id");
+    if (!patientCode && patientIdInput && patientsHasId) {
       const codeRows = await query(`SELECT patient_code FROM patients WHERE id = ? LIMIT 1`, [patientIdInput]);
       patientCode = codeRows[0]?.patient_code || null;
     }
@@ -1044,30 +1090,46 @@ app.post("/api/opd-visits", async (req, res) => {
       return res.status(400).json({ message: "Patient code is required." });
     }
 
-    const patientRows = await query(`SELECT id, patient_code FROM patients WHERE patient_code = ? LIMIT 1`, [patientCode]);
+    const patientRows = await query(`SELECT ${patientsHasId ? "id, " : ""}patient_code FROM patients WHERE patient_code = ? LIMIT 1`, [patientCode]);
     if (!patientRows.length) {
       return res.status(400).json({ message: "Patient code not found in Patients table." });
     }
-    const patientId = patientRows[0].id;
+    const patientId = patientsHasId ? patientRows[0].id : null;
+    const hasPatientCode = await hasColumn("opd_visits", "patient_code");
+    const hasPatientId = await hasColumn("opd_visits", "patient_id");
+
+    const columns = [opdIdColumn];
+    const values = [id];
+    if (hasApptId) {
+      columns.push("appt_id");
+      values.push(toNullableText(payload.appt_id));
+    }
+    if (hasPatientCode) {
+      columns.push("patient_code");
+      values.push(patientCode);
+    }
+    if (hasPatientId && patientId) {
+      columns.push("patient_id");
+      values.push(patientId);
+    }
+    columns.push("patient_name", "age", "gender", "doctor_name", "location", "visit_date", "visit_time", "token_no", "status");
+    values.push(
+      payload.patient_name,
+      Number.parseInt(payload.age, 10),
+      payload.gender || "Male",
+      payload.doctor_name,
+      payload.location || "",
+      payload.visit_date,
+      payload.visit_time,
+      toNullableText(payload.token_no),
+      payload.status || "Waiting"
+    );
 
     await query(
       `INSERT INTO opd_visits
-      (id, patient_code, patient_id, patient_name, age, gender, doctor_name, location, visit_date, visit_time, token_no, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        id,
-        patientCode,
-        patientId,
-        payload.patient_name,
-        Number.parseInt(payload.age, 10),
-        payload.gender || "Male",
-        payload.doctor_name,
-        payload.location || "",
-        payload.visit_date,
-        payload.visit_time,
-        toNullableText(payload.token_no),
-        payload.status || "Waiting",
-      ]
+      (${columns.join(", ")})
+      VALUES (${columns.map(() => "?").join(", ")})`,
+      values
     );
     res.status(201).json({ id });
   } catch (error) {
@@ -1079,10 +1141,13 @@ app.put("/api/opd-visits/:id", async (req, res) => {
   try {
     const { id } = req.params;
     const payload = req.body || {};
+    const opdIdColumn = await firstExistingColumn("opd_visits", ["opt_id", "appt_id", "opd_id", "id"]);
+    if (!opdIdColumn) return res.status(500).json({ message: "OPD identifier column not found." });
 
     let patientCode = toNullableText(payload.patient_code);
     const patientIdInput = toNullableText(payload.patient_id);
-    if (!patientCode && patientIdInput) {
+    const patientsHasId = await hasColumn("patients", "id");
+    if (!patientCode && patientIdInput && patientsHasId) {
       const codeRows = await query(`SELECT patient_code FROM patients WHERE id = ? LIMIT 1`, [patientIdInput]);
       patientCode = codeRows[0]?.patient_code || null;
     }
@@ -1090,30 +1155,42 @@ app.put("/api/opd-visits/:id", async (req, res) => {
       return res.status(400).json({ message: "Patient code is required." });
     }
 
-    const patientRows = await query(`SELECT id, patient_code FROM patients WHERE patient_code = ? LIMIT 1`, [patientCode]);
+    const patientRows = await query(`SELECT ${patientsHasId ? "id, " : ""}patient_code FROM patients WHERE patient_code = ? LIMIT 1`, [patientCode]);
     if (!patientRows.length) {
       return res.status(400).json({ message: "Patient code not found in Patients table." });
     }
-    const patientId = patientRows[0].id;
+    const patientId = patientsHasId ? patientRows[0].id : null;
+    const hasPatientCode = await hasColumn("opd_visits", "patient_code");
+    const hasPatientId = await hasColumn("opd_visits", "patient_id");
+    const setParts = [];
+    const values = [];
+    if (hasPatientCode) {
+      setParts.push("patient_code = ?");
+      values.push(patientCode);
+    }
+    if (hasPatientId && patientId) {
+      setParts.push("patient_id = ?");
+      values.push(patientId);
+    }
+    setParts.push("patient_name = ?", "age = ?", "gender = ?", "doctor_name = ?", "location = ?", "visit_date = ?", "visit_time = ?", "token_no = ?", "status = ?");
+    values.push(
+      payload.patient_name,
+      Number.parseInt(payload.age, 10),
+      payload.gender || "Male",
+      payload.doctor_name,
+      payload.location || "",
+      payload.visit_date,
+      payload.visit_time,
+      toNullableText(payload.token_no),
+      payload.status || "Waiting",
+      id
+    );
 
     await query(
       `UPDATE opd_visits
-       SET patient_code = ?, patient_id = ?, patient_name = ?, age = ?, gender = ?, doctor_name = ?, location = ?, visit_date = ?, visit_time = ?, token_no = ?, status = ?
-       WHERE id = ?`,
-      [
-        patientCode,
-        patientId,
-        payload.patient_name,
-        Number.parseInt(payload.age, 10),
-        payload.gender || "Male",
-        payload.doctor_name,
-        payload.location || "",
-        payload.visit_date,
-        payload.visit_time,
-        toNullableText(payload.token_no),
-        payload.status || "Waiting",
-        id,
-      ]
+       SET ${setParts.join(", ")}
+       WHERE ${opdIdColumn} = ?`,
+      values
     );
     res.json({ ok: true });
   } catch (error) {
@@ -1296,7 +1373,7 @@ app.post("/api/bills", async (req, res) => {
        WHERE bill_no LIKE CONCAT('BILL-', DATE_FORMAT(CURDATE(), '%Y%m%d'), '-%')`
     );
     const nextSeq = Number.parseInt(String(sequenceRows?.[0]?.next_seq || 1), 10);
-    const billNo = `BILL-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${String(nextSeq).padStart(4, "0")}`;
+    const billNo = `BILL-${todayCompactIst()}-${String(nextSeq).padStart(4, "0")}`;
 
     const [masterResult] = await connection.query(
       `
@@ -1543,7 +1620,7 @@ app.put("/api/bills/:billId", async (req, res) => {
 
 app.get("/api/dashboard", async (_req, res) => {
   try {
-    const today = new Date().toISOString().split("T")[0];
+    const today = todayIsoIst();
     const appointmentsHasPatientId = await hasColumn("appointments", "patient_id");
     const appointmentsHasPatientCode = await hasColumn("appointments", "patient_code");
     const appointmentsHasPatientName = await hasColumn("appointments", "patient_name");

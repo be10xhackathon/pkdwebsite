@@ -61,7 +61,12 @@ export function AppSidebar() {
           </div>
           {!collapsed && (
             <div>
-              <h2 className="text-sm font-bold text-sidebar-primary-foreground">PKD Hospital Management System</h2>
+              <h2 className="text-sm font-bold text-sidebar-primary-foreground">PKD Nursing Home</h2>
+              <p className="mt-1 text-[11px] leading-4 text-sidebar-foreground/70">
+                77, Mahatma Gandhi Mandapam Street,
+                <br />
+                Pollachi-642001.
+              </p>
             </div>
           )}
         </div>
@@ -117,7 +122,7 @@ export function AppSidebar() {
       <SidebarFooter className="p-4">
         {!collapsed && (
           <div className="rounded-lg bg-sidebar-accent p-3">
-            <p className="text-xs text-sidebar-foreground/70">v1.0.0 - PKD Hospital Management System</p>
+            <p className="text-xs text-sidebar-foreground/70">v1.0.0 - PKD Nursing Home</p>
           </div>
         )}
       </SidebarFooter>

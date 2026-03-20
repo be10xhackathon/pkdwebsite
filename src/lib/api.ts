@@ -1,3 +1,17 @@
+const normalizedBasePath = (() => {
+  const base = (import.meta.env.BASE_URL || "/").trim();
+  if (base === "/") return "";
+  return base.endsWith("/") ? base.slice(0, -1) : base;
+})();
+
+const withBasePath = (path: string) => {
+  if (!normalizedBasePath) return path;
+  if (path.startsWith("http://") || path.startsWith("https://")) return path;
+  if (path.startsWith(normalizedBasePath + "/")) return path;
+  if (!path.startsWith("/")) return `${normalizedBasePath}/${path}`;
+  return `${normalizedBasePath}${path}`;
+};
+
 const resolveApiCandidates = (path: string): string[] => {
   const [basePath, query = ""] = path.split("?");
   const resourceMatch = basePath.match(/^\/([a-z0-9-]+)(?:\/([^/?]+))?$/i);
@@ -6,18 +20,18 @@ const resolveApiCandidates = (path: string): string[] => {
     const [, resource, id] = resourceMatch;
     if (!id) {
       return [
-        `/api/${resource}.php${query ? `?${query}` : ""}`,
-        `/api/${resource}${query ? `?${query}` : ""}`,
+        withBasePath(`/api/${resource}.php${query ? `?${query}` : ""}`),
+        withBasePath(`/api/${resource}${query ? `?${query}` : ""}`),
       ];
     }
     const encodedId = encodeURIComponent(id);
     return [
-      `/api/${resource}.php?id=${encodedId}${query ? `&${query}` : ""}`,
-      `/api/${resource}/${encodedId}${query ? `?${query}` : ""}`,
+      withBasePath(`/api/${resource}.php?id=${encodedId}${query ? `&${query}` : ""}`),
+      withBasePath(`/api/${resource}/${encodedId}${query ? `?${query}` : ""}`),
     ];
   }
 
-  return [`/api${path}`];
+  return [withBasePath(`/api${path}`)];
 };
 
 const request = async <T>(path: string, init?: RequestInit): Promise<T> => {

@@ -13,6 +13,7 @@ import { toast } from "@/hooks/use-toast";
 import { isValidTenDigitPhone, toTenDigitPhone } from "@/lib/phone";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import { useNavigate } from "react-router-dom";
+import { nowInIST, todayISOInIST } from "@/lib/datetime";
 const DOCTORS_STORAGE_KEY = "pkd_doctors_v1";
 
 interface PatientLite {
@@ -22,6 +23,7 @@ interface PatientLite {
   age: number;
   gender: string;
   mobile: string;
+  address?: string;
   location: string;
 }
 
@@ -37,6 +39,7 @@ interface IPDAdmission {
   bed_number: string;
   diagnosis: string;
   treating_doctor: string;
+  address?: string;
   location: string;
   admission_date: string;
   expected_discharge: string;
@@ -67,6 +70,7 @@ interface IPDAdmissionApiRow {
   bed_number?: string;
   diagnosis?: string;
   treating_doctor: string;
+  address?: string;
   location?: string;
   admission_date: string;
   expected_discharge?: string;
@@ -75,6 +79,7 @@ interface IPDAdmissionApiRow {
 }
 
 const emptyForm = {
+  patient_code: "",
   patient_id: "",
   patient_name: "",
   age: "",
@@ -137,9 +142,12 @@ const isValidIsoDate = (value: string) => {
 };
 
 const plusDaysIso = (days: number) => {
-  const date = new Date();
+  const date = nowInIST();
   date.setDate(date.getDate() + days);
-  return date.toISOString().split("T")[0];
+  const yyyy = date.getFullYear();
+  const mm = String(date.getMonth() + 1).padStart(2, "0");
+  const dd = String(date.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
 };
 
 const normalizeDate = (value: string | undefined) => {
@@ -204,6 +212,7 @@ const IPD = () => {
           age: Number(p.age || 0),
           gender: p.gender || "Male",
           mobile: p.mobile || "",
+          address: (p as any).address || "",
           location: p.location || "",
         }));
         setPatients(mappedPatients);
@@ -238,8 +247,9 @@ const IPD = () => {
           bed_number: r.bed_number || "",
           diagnosis: r.diagnosis || "",
           treating_doctor: r.treating_doctor || "",
+          address: (r as any).address || "",
           location: r.location || "",
-          admission_date: normalizeDate(r.admission_date) || new Date().toISOString().split("T")[0],
+          admission_date: normalizeDate(r.admission_date) || todayISOInIST(),
           expected_discharge: normalizeDate(r.expected_discharge),
           status: r.status || "Admitted",
           notes: r.notes || "",
@@ -276,8 +286,9 @@ const IPD = () => {
         bed_number: r.bed_number || "",
         diagnosis: r.diagnosis || "",
         treating_doctor: r.treating_doctor || "",
+        address: (r as any).address || "",
         location: r.location || "",
-        admission_date: normalizeDate(r.admission_date) || new Date().toISOString().split("T")[0],
+        admission_date: normalizeDate(r.admission_date) || todayISOInIST(),
         expected_discharge: normalizeDate(r.expected_discharge),
         status: r.status || "Admitted",
         notes: r.notes || "",
@@ -299,8 +310,8 @@ const IPD = () => {
       toast({ title: "Missing fields", description: "Patient ID, name, age and doctor are required.", variant: "destructive" });
       return;
     }
-    if (!patients.some((p) => p.patientId === form.patient_id)) {
-      toast({ title: "Invalid PatientID", description: "PatientID not found in Patients table.", variant: "destructive" });
+    if (!form.patient_code && !patients.some((p) => p.patientId === form.patient_id)) {
+      toast({ title: "Invalid Patient", description: "Patient not found in Patients table.", variant: "destructive" });
       return;
     }
     if (form.contact.trim() && !isValidTenDigitPhone(form.contact)) {
@@ -311,6 +322,7 @@ const IPD = () => {
     setSubmitting(true);
     try {
       const payload = {
+        patient_code: form.patient_code.trim(),
         patient_id: form.patient_id.trim(),
         patient_name: form.patient_name.trim(),
         age: Number.parseInt(form.age, 10),
@@ -322,8 +334,8 @@ const IPD = () => {
         treating_doctor: form.treating_doctor.trim(),
         location: form.location,
         admission_date: editingId
-          ? admissions.find((a) => a.id === editingId)?.admission_date || new Date().toISOString().split("T")[0]
-          : new Date().toISOString().split("T")[0],
+          ? admissions.find((a) => a.id === editingId)?.admission_date || todayISOInIST()
+          : todayISOInIST(),
         expected_discharge: form.expected_discharge || null,
         status: form.status,
         notes: form.notes.trim(),
@@ -350,6 +362,7 @@ const IPD = () => {
     const matchedPatient = patientOptions.find((p) => p.patientId === a.patient_id);
     setPatientLookup(matchedPatient ? getPatientOptionLabel(matchedPatient) : `${a.patient_name} - ${a.patient_id}`);
     setForm({
+      patient_code: a.patient_code || matchedPatient?.patientCode || "",
       patient_id: a.patient_id,
       patient_name: a.patient_name,
       age: String(a.age),
@@ -378,6 +391,7 @@ const IPD = () => {
     setSubmitting(true);
     try {
       await apiPut(`/ipd-admissions/${admission.id}`, {
+        patient_code: admission.patient_code || "",
         patient_id: admission.patient_id,
         patient_name: admission.patient_name,
         age: admission.age,
@@ -388,7 +402,7 @@ const IPD = () => {
         diagnosis: admission.diagnosis,
         treating_doctor: admission.treating_doctor,
         location: admission.location,
-        expected_discharge: admission.expected_discharge || new Date().toISOString().split("T")[0],
+        expected_discharge: admission.expected_discharge || todayISOInIST(),
         status: "Discharged",
         notes: admission.notes,
       });
@@ -425,6 +439,7 @@ const IPD = () => {
       a.patient_name.toLowerCase().includes(q) ||
       a.treating_doctor.toLowerCase().includes(q) ||
       a.ward.toLowerCase().includes(q) ||
+      (a.address || "").toLowerCase().includes(q) ||
       a.location.toLowerCase().includes(q) ||
       a.status.toLowerCase().includes(q)
     );
@@ -463,11 +478,12 @@ const IPD = () => {
                     setPatientLookup(typed);
                     const selected = findPatientFromLookup(typed);
                     if (!selected) {
-                      setForm((f) => ({ ...f, patient_id: "", patient_name: typed }));
+                      setForm((f) => ({ ...f, patient_code: "", patient_id: "", patient_name: typed }));
                       return;
                     }
                     setForm((f) => ({
                       ...f,
+                      patient_code: selected.patientCode || selected.patientId,
                       patient_id: selected.patientId,
                       patient_name: selected.name,
                       age: String(selected.age),
@@ -551,9 +567,11 @@ const IPD = () => {
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead>IPD ID</TableHead>
                   <TableHead>Patient Code</TableHead>
                   <TableHead>Patient</TableHead>
                   <TableHead>Age/Gender</TableHead>
+                  <TableHead>Address</TableHead>
                   <TableHead>Ward / Bed</TableHead>
                   <TableHead>Diagnosis</TableHead>
                   <TableHead>Doctor</TableHead>
@@ -565,9 +583,11 @@ const IPD = () => {
               <TableBody>
                 {filtered.map((a) => (
                   <TableRow key={a.id}>
-                    <TableCell className="font-mono text-xs text-muted-foreground">{a.patient_code || "—"}</TableCell>
+                    <TableCell>{a.id || "—"}</TableCell>
+                    <TableCell>{a.patient_code || "—"}</TableCell>
                     <TableCell className="font-medium">{a.patient_name}</TableCell>
                     <TableCell>{a.age} / {a.gender.charAt(0)}</TableCell>
+                    <TableCell>{a.address || "—"}</TableCell>
                     <TableCell><Badge variant="secondary" className={wardColor(a.ward)}>{a.ward}</Badge>{a.bed_number && <span className="ml-1 text-xs text-muted-foreground">{a.bed_number}</span>}</TableCell>
                     <TableCell className="max-w-[180px] truncate">{a.diagnosis || "—"}</TableCell>
                     <TableCell>{a.treating_doctor}</TableCell>

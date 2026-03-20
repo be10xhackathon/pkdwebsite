@@ -24,6 +24,7 @@ import {
 import { Search, Plus, CalendarDays, Pencil, Trash2 } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
+import { IST_TIMEZONE, todayISOInIST } from "@/lib/datetime";
 
 type AppointmentStatus = "Confirmed" | "Pending" | "Cancelled";
 
@@ -41,14 +42,18 @@ interface Appointment {
 
 const appointmentTypes = ["Check-up", "Follow-up", "Consultation", "Lab Review", "Surgery Prep"];
 const departments = ["Cardiology", "Dermatology", "Orthopedics", "Neurology", "General Medicine", "Pediatrics", "Oncology"];
-const todayISO = () => new Date().toISOString().split("T")[0];
-const todayLabel = () => new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric", year: "numeric" }).format(new Date());
+const todayISO = () => todayISOInIST();
+const todayLabel = () =>
+  new Intl.DateTimeFormat("en-US", { timeZone: IST_TIMEZONE, month: "long", day: "numeric", year: "numeric" }).format(new Date());
 const toDateInputValue = (value: string) => {
   if (!value) return todayISO();
   if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) return todayISO();
-  return parsed.toISOString().split("T")[0];
+  const yyyy = parsed.getFullYear();
+  const mm = String(parsed.getMonth() + 1).padStart(2, "0");
+  const dd = String(parsed.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
 };
 const formatDateDdMmYyyy = (value: string) => {
   const normalized = toDateInputValue(value);
@@ -459,6 +464,7 @@ const Appointments = () => {
                 <table className="w-full min-w-[900px] text-sm">
                   <thead>
                     <tr className="border-b bg-muted/40 text-left">
+                      <th className="px-4 py-3 font-medium">Appointment ID</th>
                       <th className="px-4 py-3 font-medium">Patient Code</th>
                       <th className="px-4 py-3 font-medium">Patient Name</th>
                       <th className="px-4 py-3 font-medium">Doctor Name</th>
@@ -473,7 +479,8 @@ const Appointments = () => {
                   <tbody className="[&>tr:nth-child(odd)]:bg-sky-50 [&>tr:nth-child(even)]:bg-slate-100">
                     {filtered.map((apt) => (
                       <tr key={apt.id} className="border-b last:border-b-0 hover:bg-muted/30">
-                        <td className="px-4 py-3 font-mono text-xs text-muted-foreground">{apt.patient_id || "—"}</td>
+                        <td className="px-4 py-3">{apt.id || "—"}</td>
+                        <td className="px-4 py-3">{apt.patient_id || "—"}</td>
                         <td className="px-4 py-3 font-medium">{apt.patient_name || "—"}</td>
                         <td className="px-4 py-3">{apt.doctor_name || "—"}</td>
                         <td className="px-4 py-3">

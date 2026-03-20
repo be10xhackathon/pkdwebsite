@@ -22,7 +22,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Search, Plus, Pencil, Trash2 } from "lucide-react";
+import { Search, Plus, Pencil, Trash2, FileText } from "lucide-react";
 import {
   Table,
   TableBody,
@@ -37,6 +37,7 @@ import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toTenDigitPhone } from "@/lib/phone";
+import { IST_TIMEZONE, todayISOInIST } from "@/lib/datetime";
 
 type PatientStatus = "Admitted" | "Outpatient" | "Discharged";
 type PatientGender = "Male" | "Female" | "Other";
@@ -52,6 +53,23 @@ interface Patient {
   status: PatientStatus;
   registered_date: string;
   initials: string;
+}
+
+interface JournalEntry {
+  journal_id: number;
+  patient_code: string | null;
+  module_name: string;
+  activity_type: string;
+  reference_table: string | null;
+  reference_id: string | null;
+  activity_at: string;
+  details_json: string | null;
+  created_by: string | null;
+}
+
+interface JournalPatientLookup {
+  patient_code: string;
+  patient_name: string;
 }
 
 const statusColor = (status: string) => {
@@ -74,7 +92,7 @@ const getInitials = (name: string) => {
 };
 
 const toPatientId = (patientCode: string) =>
-  patientCode.startsWith("PT-") ? patientCode.replace(/^PT-/, "PID-") : patientCode;
+  /^[A-Z]+-/.test(patientCode) ? patientCode.replace(/^[A-Z]+-/, "PID-") : patientCode;
 
 const fetchPatients = async (): Promise<Patient[]> => {
   return apiGet<Patient[]>("/patients");
@@ -85,6 +103,12 @@ const Patients = () => {
   const [statusFilter, setStatusFilter] = useState<"all" | PatientStatus>("all");
   const [addOpen, setAddOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
+  const [journalOpen, setJournalOpen] = useState(false);
+  const [journalLoading, setJournalLoading] = useState(false);
+  const [journalError, setJournalError] = useState("");
+  const [journalPatient, setJournalPatient] = useState<Patient | null>(null);
+  const [journalQuery, setJournalQuery] = useState("");
+  const [journalEntries, setJournalEntries] = useState<JournalEntry[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState({
     name: "",
@@ -93,13 +117,17 @@ const Patients = () => {
     phone: "",
     location: "",
     status: "Outpatient" as PatientStatus,
-    registeredDate: new Date().toISOString().split("T")[0],
+    registeredDate: todayISOInIST(),
   });
 
   const queryClient = useQueryClient();
   const { data: patients = [], isLoading } = useQuery({
     queryKey: ["patients"],
     queryFn: fetchPatients,
+  });
+  const { data: journalPatientLookup = [] } = useQuery({
+    queryKey: ["journal-patient-lookup"],
+    queryFn: () => apiGet<JournalPatientLookup[]>("/patient-journal?lookup=patients&limit=1000"),
   });
 
   const addMutation = useMutation({
@@ -165,7 +193,7 @@ const Patients = () => {
       const numeric = match ? Number.parseInt(match[1], 10) : NaN;
       return Number.isNaN(numeric) ? max : Math.max(max, numeric);
     }, 0);
-    return `PT-${String(maxCode + 1).padStart(4, "0")}`;
+    return `PKD-${String(maxCode + 1).padStart(4, "0")}`;
   }, [patients]);
 
   const nextPatientId = useMemo(() => toPatientId(nextPatientCode), [nextPatientCode]);
@@ -176,6 +204,14 @@ const Patients = () => {
         a.localeCompare(b)
       ),
     [patients]
+  );
+  const journalPatientOptions = useMemo(
+    () =>
+      journalPatientLookup
+        .map((p) => `${p.patient_code} - ${p.patient_name || "Unknown"}`)
+        .filter(Boolean)
+        .sort((a, b) => a.localeCompare(b)),
+    [journalPatientLookup]
   );
 
   const filtered = useMemo(() => {
@@ -207,7 +243,7 @@ const Patients = () => {
       phone: "",
       location: "",
       status: "Outpatient",
-      registeredDate: new Date().toISOString().split("T")[0],
+      registeredDate: todayISOInIST(),
     });
   };
 
@@ -248,7 +284,7 @@ const Patients = () => {
       phone: patient.mobile || "",
       location: patient.location || "",
       status: patient.status || "Outpatient",
-      registeredDate: patient.registered_date || new Date().toISOString().split("T")[0],
+      registeredDate: patient.registered_date || todayISOInIST(),
     });
     setEditOpen(true);
   };
@@ -272,6 +308,79 @@ const Patients = () => {
     const ok = window.confirm(`Delete ${name}? This action cannot be undone.`);
     if (!ok) return;
     deleteMutation.mutate(id);
+  };
+
+  const openJournal = async (patient: Patient) => {
+    setJournalPatient(patient);
+    setJournalQuery(`${patient.patient_code} - ${patient.name}`);
+    setJournalOpen(true);
+    setJournalLoading(false);
+    setJournalError("");
+    setJournalEntries([]);
+  };
+
+  const loadJournalForSelection = async () => {
+    const value = journalQuery.trim();
+    const normalized = value.toLowerCase();
+    if (!value) {
+      setJournalError("Select a patient to load journal entries.");
+      setJournalEntries([]);
+      return;
+    }
+
+    const codePrefix = value.split(" - ")[0]?.trim() || "";
+    const fromLookup = journalPatientLookup.find((p) => {
+      const label = `${p.patient_code} - ${p.patient_name || "Unknown"}`.toLowerCase();
+      return (
+        label === normalized ||
+        p.patient_code.toLowerCase() === normalized ||
+        p.patient_code.toLowerCase() === codePrefix.toLowerCase()
+      );
+    });
+
+    const patientCode = fromLookup?.patient_code || codePrefix;
+    if (!patientCode) {
+      setJournalError("Patient not found. Select from autocomplete list.");
+      setJournalEntries([]);
+      return;
+    }
+
+    const selectedPatient = patients.find((p) => (p.patient_code || "").toLowerCase() === patientCode.toLowerCase()) || null;
+    setJournalPatient(selectedPatient);
+    setJournalLoading(true);
+    setJournalError("");
+    try {
+      const entries = await apiGet<JournalEntry[]>(
+        `/patient-journal?patient_code=${encodeURIComponent(patientCode)}&limit=300`
+      );
+      setJournalEntries(Array.isArray(entries) ? entries : []);
+    } catch (error: any) {
+      setJournalEntries([]);
+      setJournalError(error?.message || "Unable to load journal entries.");
+    } finally {
+      setJournalLoading(false);
+    }
+  };
+
+  const formatActivityDate = (value: string) => {
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return value;
+    return d.toLocaleString("en-IN", { timeZone: IST_TIMEZONE });
+  };
+
+  const parseDetails = (value: string | null) => {
+    if (!value) return "—";
+    try {
+      const parsed = JSON.parse(value);
+      if (parsed && typeof parsed === "object") {
+        return Object.entries(parsed)
+          .map(([k, v]) => `${k}: ${String(v)}`)
+          .join(" | ");
+      }
+      return String(parsed);
+    } catch {
+      return value;
+    }
   };
 
   return (
@@ -412,6 +521,72 @@ const Patients = () => {
           </DialogContent>
         </Dialog>
 
+        <Dialog open={journalOpen} onOpenChange={setJournalOpen}>
+          <DialogContent className="sm:max-w-3xl">
+            <DialogHeader>
+              <DialogTitle>
+                Patient Journal {journalPatient ? `- ${journalPatient.name} (${journalPatient.patient_code})` : ""}
+              </DialogTitle>
+            </DialogHeader>
+            <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">
+              <Input
+                id="journal-patient-search"
+                list="journal-patient-options"
+                placeholder="Patient Name - Patient Code"
+                value={journalQuery}
+                onChange={(e) => setJournalQuery(e.target.value)}
+              />
+              <Button onClick={() => void loadJournalForSelection()} disabled={journalLoading}>
+                {journalLoading ? "Loading..." : "Submit"}
+              </Button>
+              <datalist id="journal-patient-options">
+                {journalPatientOptions.map((option) => (
+                  <option key={option} value={option} />
+                ))}
+              </datalist>
+            </div>
+            <div className="max-h-[65vh] overflow-y-auto rounded border">
+              {journalLoading ? (
+                <div className="p-4 text-sm text-muted-foreground">Loading journal entries...</div>
+              ) : journalError ? (
+                <div className="p-4 text-sm text-destructive">{journalError}</div>
+              ) : journalEntries.length === 0 ? (
+                <div className="p-4 text-sm text-muted-foreground">No journal entries found for this patient.</div>
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow className="bg-muted/50">
+                      <TableHead>Date/Time</TableHead>
+                      <TableHead>Module</TableHead>
+                      <TableHead>Activity</TableHead>
+                      <TableHead>Reference</TableHead>
+                      <TableHead>Details</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {journalEntries.map((entry) => (
+                      <TableRow key={entry.journal_id}>
+                        <TableCell className="text-xs text-muted-foreground">{formatActivityDate(entry.activity_at)}</TableCell>
+                        <TableCell className="text-xs">{entry.module_name}</TableCell>
+                        <TableCell className="text-xs">{entry.activity_type}</TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {(entry.reference_table || "—") + (entry.reference_id ? ` / ${entry.reference_id}` : "")}
+                        </TableCell>
+                        <TableCell className="text-xs">{parseDetails(entry.details_json)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+            </div>
+            <DialogFooter>
+              <DialogClose asChild>
+                <Button variant="outline">Close</Button>
+              </DialogClose>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
         <Card className="border-none shadow-sm">
           <CardContent className="p-0">
             {isLoading ? (
@@ -437,7 +612,7 @@ const Patients = () => {
                 <TableBody>
                   {filtered.map((patient) => (
                     <TableRow key={patient.id} className="hover:bg-muted/30">
-                      <TableCell className="text-muted-foreground text-sm">{patient.patient_code}</TableCell>
+                      <TableCell className="text-sm">{patient.patient_code}</TableCell>
                       <TableCell>
                         <div className="flex items-center gap-3">
                           <Avatar className="h-8 w-8">
@@ -464,7 +639,16 @@ const Patients = () => {
                         {patient.registered_date}
                       </TableCell>
                       <TableCell>
-                        <div className="flex items-center">
+                        <div className="flex items-center gap-1">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8"
+                            title="Journal"
+                            onClick={() => void openJournal(patient)}
+                          >
+                            <FileText className="h-4 w-4" />
+                          </Button>
                           <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEdit(patient)}>
                             <Pencil className="h-4 w-4" />
                           </Button>

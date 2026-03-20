@@ -1,4 +1,5 @@
 <?php
+date_default_timezone_set('Asia/Kolkata');
 header("Content-Type: application/json");
 require __DIR__ . "/db.php";
 
