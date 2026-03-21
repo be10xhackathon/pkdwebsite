@@ -7,7 +7,6 @@ import {
   Settings,
   ClipboardPlus,
   Hotel,
-  Pill,
   Receipt,
 } from "lucide-react";
 import { NavLink } from "@/components/NavLink";
@@ -33,7 +32,6 @@ const mainItems = [
   { title: "Doctors", url: "/doctors", icon: Stethoscope },
   { title: "OPD", url: "/opd", icon: ClipboardPlus },
   { title: "IPD", url: "/ipd", icon: Hotel },
-  { title: "Pharma", url: "/pharma", icon: Pill },
   { title: "Billing", url: "/billing", icon: Receipt },
 ];
 

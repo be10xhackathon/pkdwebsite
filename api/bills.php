@@ -351,17 +351,21 @@ if ($method === "POST" || $method === "PUT") {
       }
     }
 
-    $subtotal = 0.0;
+    $grossSubtotal = 0.0;
     $detailDiscountAmount = 0.0;
     $taxAmount = 0.0;
     foreach ($details as $d) {
-      $subtotal += ((float)$d["qty"] * (float)$d["unit_price"]);
+      $grossSubtotal += ((float)$d["qty"] * (float)$d["unit_price"]);
       $detailDiscountAmount += (float)$d["discount_amount"];
       $taxAmount += (float)$d["tax_amount"];
     }
+    // Subtotal should be SUM(qty * unit_price) - item-level discount.
+    $subtotal = $grossSubtotal - $detailDiscountAmount;
     $extraDiscountAmount = max(0.0, to_number($body["discount_amount"] ?? null, 0));
-    $discountAmount = $detailDiscountAmount + $extraDiscountAmount;
-    $taxableAmount = $subtotal - $discountAmount;
+    // Store only bill-level discount in bills_master.discount_amount.
+    $discountAmount = $extraDiscountAmount;
+    // Taxable amount should apply only bill-level discount on top of subtotal.
+    $taxableAmount = $subtotal - $extraDiscountAmount;
     $roundOff = to_number($body["round_off"] ?? null, 0);
     $totalAmount = $taxableAmount + $taxAmount + $roundOff;
     $paidAmount = max(0.0, to_number($body["paid_amount"] ?? null, 0));

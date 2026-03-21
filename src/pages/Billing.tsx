@@ -91,6 +91,7 @@ type BillMasterRow = {
   ipd_admission_id?: string | null;
   bill_type: string;
   bill_date: string;
+  round_off?: string | number;
   discount_amount?: string | number;
   paid_amount?: string | number;
   payment_mode?: string | null;
@@ -215,6 +216,7 @@ const Billing = () => {
   const [hasBillingChanges, setHasBillingChanges] = useState(false);
   const patientLookupRef = useRef<HTMLInputElement | null>(null);
   const detailDescriptionRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const discountAmountRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const load = async () => {
@@ -494,6 +496,42 @@ const Billing = () => {
   };
 
   const totalAmount = useMemo(() => billingLines.reduce((sum, line) => sum + line.amount, 0), [billingLines]);
+  const totalPayableInDetails = useMemo(() => {
+    const billLevelDiscount = Number(extraDiscount) || 0;
+    return totalAmount - billLevelDiscount;
+  }, [totalAmount, extraDiscount]);
+  const currentBillPayable = useMemo(() => {
+    if (selectedBill) {
+      const total = Number(selectedBill.total_amount || 0) || 0;
+      const discount = Number(selectedBill.discount_amount || 0) || 0;
+      return Math.max(0, total - discount);
+    }
+    const extra = Number(extraDiscount || 0) || 0;
+    return Math.max(0, totalAmount - extra);
+  }, [selectedBill, extraDiscount, totalAmount]);
+
+  const paymentQrText = useMemo(() => {
+    if (!selectedPatientCode) return "";
+    const billNo = selectedBill?.bill_no || "New Bill";
+    const patient = selectedPatient?.name || "Unknown";
+    const mode = selectedBill?.payment_mode || paymentMode || "Cash";
+    const billDateText = toDateOnly(selectedBill?.bill_date) || billDate || todayISOInIST();
+    return [
+      "PKD Nursing Home",
+      `Bill No: ${billNo}`,
+      `Patient: ${patient}`,
+      `Patient Code: ${selectedPatientCode}`,
+      `Bill Amount payable to Hospital on 7200516848: ${money(currentBillPayable)}`,
+      `Payment Mode: ${mode}`,
+      `Bill Date: ${billDateText}`,
+    ].join("\n");
+  }, [selectedBill, selectedPatient, selectedPatientCode, paymentMode, billDate, currentBillPayable]);
+
+  const paymentQrUrl = useMemo(() => {
+    if (!paymentQrText) return "";
+    return `https://quickchart.io/qr?text=${encodeURIComponent(paymentQrText)}&size=180`;
+  }, [paymentQrText]);
+
   const currentPaymentStatus = useMemo(() => {
     const fromBill = (selectedBill?.payment_status || "").trim();
     if (fromBill) return fromBill;
@@ -574,7 +612,7 @@ const Billing = () => {
   const saveOrUpdateBill = async (mode: "create" | "update", options?: { skipDirtyConfirm?: boolean }) => {
     if (!selectedPatientCode) {
       toast({ title: "Patient required", description: "Select a patient first.", variant: "destructive" });
-      return false;
+      return { ok: false as const, latestBill: null as BillMasterRow | null };
     }
     const preferredService =
       findService(
@@ -610,7 +648,7 @@ const Billing = () => {
 
     if (!linesToSave.length) {
       toast({ title: "No bill lines", description: "Add at least one bill detail row.", variant: "destructive" });
-      return false;
+      return { ok: false as const, latestBill: null as BillMasterRow | null };
     }
     if (linesToSave.some((line) => !line.service_id || line.service_id <= 0)) {
       toast({
@@ -618,7 +656,7 @@ const Billing = () => {
         description: "One or more bill lines are not mapped to Services table. Please verify services.",
         variant: "destructive",
       });
-      return false;
+      return { ok: false as const, latestBill: null as BillMasterRow | null };
     }
 
     const formatBillDateTime12 = (dateText?: string) => {
@@ -665,15 +703,23 @@ const Billing = () => {
       setSaving(true);
       const creatingFromNewBill = mode === "create" && isNewBillSelected;
       if (mode === "update") {
+        if (totalPayableInDetails <= 0) {
+          window.alert("Discount Amount cannot be greater than amount payable.");
+          setTimeout(() => {
+            discountAmountRef.current?.focus();
+            discountAmountRef.current?.select();
+          }, 0);
+          return { ok: false as const, latestBill: null as BillMasterRow | null };
+        }
         if (!hasBillingChanges) {
           window.alert("There's nothing changed in the bill.");
-          return false;
+          return { ok: false as const, latestBill: null as BillMasterRow | null };
         }
         if (hasBillingChanges && !options?.skipDirtyConfirm) {
           const billLabel = selectedBill?.bill_no || "selected bill";
           const okToUpdate = window.confirm(`Are you sure you want to update ${billLabel}?`);
           if (!okToUpdate) {
-            return false;
+            return { ok: false as const, latestBill: null as BillMasterRow | null };
           }
         }
       }
@@ -681,7 +727,7 @@ const Billing = () => {
       if (mode === "update") {
         if (!selectedBill) {
           toast({ title: "No bill selected", description: "Create a bill first.", variant: "destructive" });
-          return false;
+          return { ok: false as const, latestBill: null as BillMasterRow | null };
         }
         await apiPut(`/bills/${selectedBill.bill_id}`, payload);
         toast({ title: "Bill updated", description: `Bill #${selectedBill.bill_no} updated successfully.` });
@@ -693,11 +739,13 @@ const Billing = () => {
       const rows = await apiGet<BillMasterRow[]>(`/bills?patient_code=${encodeURIComponent(selectedPatientCode)}`);
       const safeRows = Array.isArray(rows) ? rows : [];
       setSavedBills(safeRows);
+      let latestBill: BillMasterRow | null = null;
       if (mode === "create") {
         const createdById =
           typeof createdMeta?.bill_id === "number" ? safeRows.find((b) => b.bill_id === createdMeta.bill_id) : null;
         const createdRow = createdById || safeRows[0] || null;
         setSelectedBillId(createdRow?.bill_id ?? null);
+        latestBill = createdRow;
         if (creatingFromNewBill && createdRow) {
           setRecentlyCreatedBillId(createdRow.bill_id);
           setRecentlyCreatedBillNo(createdRow.bill_no);
@@ -706,16 +754,18 @@ const Billing = () => {
           setRecentlyCreatedBillNo("");
         }
       } else {
-        setSelectedBillId((safeRows.length ? safeRows[0].bill_id : null) ?? null);
+        const refreshed = (selectedBill ? safeRows.find((b) => b.bill_id === selectedBill.bill_id) : null) || safeRows[0] || null;
+        setSelectedBillId(refreshed?.bill_id ?? null);
+        latestBill = refreshed;
         // After successful update, this is no longer a "newly created and cancellable" bill.
         setRecentlyCreatedBillId(null);
         setRecentlyCreatedBillNo("");
       }
       setHasBillingChanges(false);
-      return true;
+      return { ok: true as const, latestBill };
     } catch (error: any) {
       toast({ title: "Failed to save bill", description: error?.message || "Could not persist billing data.", variant: "destructive" });
-      return false;
+      return { ok: false as const, latestBill: null as BillMasterRow | null };
     } finally {
       setSaving(false);
     }
@@ -782,7 +832,8 @@ const Billing = () => {
     e.currentTarget.select();
   };
 
-  const printBill = () => {
+  const printBill = (billOverride?: BillMasterRow | null) => {
+    const billForPrint = billOverride || selectedBill;
     const escapeHtml = (value: string) =>
       value
         .replaceAll("&", "&amp;")
@@ -792,61 +843,16 @@ const Billing = () => {
         .replaceAll("'", "&#39;");
 
     const patientName = selectedPatient?.name || "Unknown";
-    const billNo = selectedBill?.bill_no || "Preview";
-    const billDate = toDateOnly(selectedBill?.bill_date) || todayISOInIST();
-    const toDateTimeParts = (value?: string) => {
-      const source = value && value.trim() ? value : "";
-      const dt = source ? new Date(source) : nowInIST();
-      if (Number.isNaN(dt.getTime())) {
-        const normalized = source.replace("T", " ").trim();
-        const datePart = normalized.slice(0, 10);
-        const timePart = normalized.slice(11, 19);
-        return {
-          dateText: /^\d{4}-\d{2}-\d{2}$/.test(datePart) ? datePart : todayISOInIST(),
-          timeText: /^\d{2}:\d{2}:\d{2}$/.test(timePart) ? timePart : "00:00:00",
-        };
-      }
-      const pad = (n: number) => String(n).padStart(2, "0");
-      return {
-        dateText: `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`,
-        timeText: `${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`,
-      };
-    };
-    const { dateText: billPrintDate, timeText: billPrintTime } = toDateTimeParts(selectedBill?.bill_date);
     const ageGender = selectedPatient ? `${selectedPatient.age}/${selectedPatient.gender}` : "-";
     const patientAddress = selectedPatient?.address || selectedPatient?.location || "-";
     const patientPhone = selectedPatient?.mobile || "-";
-    const paymentModeLabel = selectedBill?.payment_mode || paymentMode || "-";
-    const consultant = (selectedBill?.consultant || consultantName || "—").trim() || "—";
-    const discountAmount = Number(selectedBill?.discount_amount ?? extraDiscount ?? 0) || 0;
-    const billNoBarcodeUrl = `https://quickchart.io/barcode?type=code128&text=${encodeURIComponent(
-      billNo
-    )}&width=280&height=18&includetext=false`;
+    const paymentModeLabel = billForPrint?.payment_mode || paymentMode || "-";
+    const consultant = (billForPrint?.consultant || consultantName || "—").trim() || "—";
+    const discountAmount = Number(billForPrint?.discount_amount ?? extraDiscount ?? 0) || 0;
     const logoSrc = `${window.location.origin}${import.meta.env.BASE_URL}favicon.png`;
-    const printedAtText = (() => {
-      const source = selectedBill?.bill_date || "";
-      const dt = source ? new Date(source) : nowInIST();
-      const value = Number.isNaN(dt.getTime()) ? nowInIST() : dt;
-      return value.toLocaleString("en-US", {
-        year: "numeric",
-        month: "numeric",
-        day: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-        hour12: true,
-      });
-    })();
 
-    const rows = billingLines.length
-      ? billingLines.map((line, idx) => ({
-          line: idx + 1,
-          description: line.description,
-          qty: Number(line.qty || 0),
-          rate: Number(line.unit_price || 0),
-          discount: Number(line.discount_amount || 0),
-          amount: Number(line.amount || 0),
-        }))
-      : (selectedBill?.details || []).map((d, idx) => {
+    const rows = (billForPrint?.details || []).length
+      ? (billForPrint?.details || []).map((d, idx) => {
           const qty = Number(d.qty || 0);
           const rate = Number(d.unit_price || 0);
           const amount = Number(d.line_total || 0);
@@ -860,10 +866,22 @@ const Billing = () => {
             discount: explicitDiscount > 0 ? explicitDiscount : inferredDiscount,
             amount,
           };
-        });
+        })
+      : billingLines.map((line, idx) => ({
+          line: idx + 1,
+          description: line.description,
+          qty: Number(line.qty || 0),
+          rate: Number(line.unit_price || 0),
+          discount: Number(line.discount_amount || 0),
+          amount: Number(line.amount || 0),
+        }));
 
-    const total = rows.reduce((sum, row) => sum + row.amount, 0);
-    const totalAmountPaid = total - discountAmount;
+    const detailTotal = rows.reduce((sum, row) => sum + row.amount, 0);
+    const subtotalAmount = Number(billForPrint?.subtotal ?? detailTotal ?? 0) || 0;
+    const roundOffAmount = Number(billForPrint?.round_off ?? 0) || 0;
+    const netAmount = Number(billForPrint?.total_amount ?? (subtotalAmount - discountAmount + roundOffAmount)) || 0;
+    const amountPaidValue = Number(billForPrint?.paid_amount ?? paidAmount ?? 0) || 0;
+    const balanceAmountValue = Number(billForPrint?.balance_amount ?? (netAmount - amountPaidValue)) || 0;
     const rowsHtml = rows
       .map(
         (r) => `
@@ -883,13 +901,9 @@ const Billing = () => {
       <html>
         <head>
           <meta charset="utf-8" />
-          <title>Bill ${billNo}</title>
+          <title></title>
           <style>
             body { font-family: "Courier New", Courier, monospace; padding: 24px; color: #000; }
-            .top-strip { display: grid; grid-template-columns: 1fr 1fr 1fr; align-items: center; font-size: 11px; margin-bottom: 8px; color: #111827; }
-            .top-strip .left { text-align: left; }
-            .top-strip .center { text-align: center; }
-            .top-strip .right { text-align: right; }
             .bill-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
             .header-left { display: flex; flex-direction: row; align-items: center; gap: 10px; }
             .hospital-logo { width: 96px; height: 96px; object-fit: cover; border-radius: 6px; }
@@ -899,19 +913,17 @@ const Billing = () => {
             .cash-bill { margin: 10px 0 6px; text-align: center; font-family: "Courier New", Courier, monospace; font-size: 18px; font-weight: 700; }
             .header-line { border: 0; border-top: 1px solid #9ca3af; margin: 0 0 14px; }
             .bill-details { margin-bottom: 14px; font-size: 13px; color: #000; }
-            .detail-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 5px; }
+            .detail-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; margin-bottom: 5px; }
             .detail-left { flex: 1; text-align: left; }
-            .detail-right { min-width: 320px; text-align: right; }
+            .detail-right { min-width: 240px; text-align: right; }
             .detail-item { display: inline-grid; grid-template-columns: 120px 12px 1fr; align-items: baseline; }
             .detail-item .label { text-align: left; }
             .detail-item .colon { text-align: center; }
             .detail-item .value { text-align: left; }
-            .detail-right .detail-item { grid-template-columns: 120px 12px 170px; justify-items: end; white-space: nowrap; }
+            .detail-right .detail-item { grid-template-columns: 108px 10px auto; justify-items: end; white-space: nowrap; }
             .detail-right .detail-item .label { text-align: right; }
-            .detail-right .detail-item .colon { text-align: center; width: 12px; }
-            .detail-right .detail-item .value { text-align: right; min-width: 170px; white-space: nowrap; }
-            .barcode-wrap { display: inline-block; }
-            .barcode-wrap img { display: block; width: 280px; height: 18px; object-fit: contain; }
+            .detail-right .detail-item .colon { text-align: center; width: 10px; }
+            .detail-right .detail-item .value { text-align: left; min-width: 0; white-space: nowrap; padding-left: 2px; }
             .summary-block { margin: 10px 0 8px; font-size: 13px; color: #000; display: flex; justify-content: flex-end; }
             .summary-content { width: 420px; }
             .summary-row { margin-bottom: 4px; }
@@ -929,11 +941,6 @@ const Billing = () => {
           </style>
         </head>
         <body>
-          <div class="top-strip">
-            <div class="left">${escapeHtml(printedAtText)}</div>
-            <div class="center">${escapeHtml(billNo)}</div>
-            <div class="right">&nbsp;</div>
-          </div>
           <div class="bill-header">
             <div class="header-left">
               <img class="hospital-logo" src="${logoSrc}" alt="Hospital Logo" />
@@ -943,23 +950,11 @@ const Billing = () => {
 Pollachi-642001.
 
 <strong>Phone:</strong> 04259-226848
-<strong>GSTIN:</strong> 45AADCD4578M8MC</div>
+<strong>Mobile:</strong> 72005-16848</div>
           </div>
           <div class="cash-bill">Cash Bill</div>
           <hr class="header-line" />
           <div class="bill-details">
-            <div class="detail-row">
-              <div class="detail-left">
-                <span class="detail-item">
-                  <span class="label"><strong>Bill No.</strong></span>
-                  <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(billNo)}</span>
-                </span>
-              </div>
-              <div class="detail-right"><span class="barcode-wrap"><img src="${billNoBarcodeUrl}" alt="Barcode for ${escapeHtml(
-      billNo
-    )}" /></span></div>
-            </div>
             <div class="detail-row">
               <div class="detail-left">
                 <span class="detail-item">
@@ -986,9 +981,9 @@ Pollachi-642001.
               </div>
               <div class="detail-right">
                 <span class="detail-item">
-                  <span class="label"><strong>Date</strong></span>
+                  <span class="label"><strong>Payment Mode</strong></span>
                   <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(billPrintDate)}</span>
+                  <span class="value">${escapeHtml(paymentModeLabel)}</span>
                 </span>
               </div>
             </div>
@@ -1000,13 +995,7 @@ Pollachi-642001.
                   <span class="value">${escapeHtml(patientPhone)}</span>
                 </span>
               </div>
-              <div class="detail-right">
-                <span class="detail-item">
-                  <span class="label"><strong>Time</strong></span>
-                  <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(billPrintTime)}</span>
-                </span>
-              </div>
+              <div class="detail-right"></div>
             </div>
             <div class="detail-row">
               <div class="detail-left">
@@ -1016,13 +1005,7 @@ Pollachi-642001.
                   <span class="value">${escapeHtml(consultant)}</span>
                 </span>
               </div>
-              <div class="detail-right">
-                <span class="detail-item">
-                  <span class="label"><strong>Payment Mode</strong></span>
-                  <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(paymentModeLabel)}</span>
-                </span>
-              </div>
+              <div class="detail-right"></div>
             </div>
           </div>
           <table>
@@ -1045,7 +1028,7 @@ Pollachi-642001.
                 <span class="summary-item">
                   <span class="label"><strong>Total Amount</strong></span>
                   <span class="colon"><strong>:</strong></span>
-                  <span class="value">${money(total)}</span>
+                  <span class="value">${money(subtotalAmount)}</span>
                 </span>
               </div>
               <div class="summary-row">
@@ -1057,9 +1040,23 @@ Pollachi-642001.
               </div>
               <div class="summary-row">
                 <span class="summary-item">
-                  <span class="label"><strong>Total Amount Paid</strong></span>
+                  <span class="label"><strong>Net Amount</strong></span>
                   <span class="colon"><strong>:</strong></span>
-                  <span class="value">${money(totalAmountPaid)}</span>
+                  <span class="value">${money(netAmount)}</span>
+                </span>
+              </div>
+              <div class="summary-row">
+                <span class="summary-item">
+                  <span class="label"><strong>Amount Paid</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${money(amountPaidValue)}</span>
+                </span>
+              </div>
+              <div class="summary-row">
+                <span class="summary-item">
+                  <span class="label"><strong>Balance to be Paid</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${money(balanceAmountValue)}</span>
                 </span>
               </div>
             </div>
@@ -1107,7 +1104,9 @@ Pollachi-642001.
       const saveAndPrint = window.confirm("Do you want to save the changes and print bill?");
       if (saveAndPrint) {
         const updated = await saveOrUpdateBill("update", { skipDirtyConfirm: true });
-        if (!updated) return;
+        if (!updated.ok) return;
+        printBill(updated.latestBill);
+        return;
       }
     }
     printBill();
@@ -1248,12 +1247,20 @@ Pollachi-642001.
 
           <Card className="border-none shadow-sm">
             <CardHeader><CardTitle className="text-base">Patient Details</CardTitle></CardHeader>
-            <CardContent className="space-y-1 text-sm">
+            <CardContent className="grid grid-cols-1 md:grid-cols-[1fr_auto] gap-4 items-start text-sm">
+              <div className="space-y-1">
               <p><span className="text-muted-foreground">Patient Code:</span> {selectedPatient?.patient_code || "—"}</p>
               <p><span className="text-muted-foreground">Name:</span> {selectedPatient?.name || "—"}</p>
               <p><span className="text-muted-foreground">Age/Gender:</span> {selectedPatient ? `${selectedPatient.age} / ${selectedPatient.gender}` : "—"}</p>
               <p><span className="text-muted-foreground">Mobile:</span> {selectedPatient?.mobile || "—"}</p>
               <p><span className="text-muted-foreground">Address:</span> {selectedPatient?.address || "—"}</p>
+              </div>
+              {paymentQrUrl ? (
+                <div className="rounded-md border p-2 w-fit justify-self-start md:justify-self-end">
+                  <p className="text-xs text-muted-foreground mb-2">Payment QR (Selected Bill)</p>
+                  <img src={paymentQrUrl} alt="Payment QR Code" width={180} height={180} />
+                </div>
+              ) : null}
             </CardContent>
           </Card>
         </div>
@@ -1363,6 +1370,7 @@ Pollachi-642001.
                 <Label>Discount Amount</Label>
                 <p className="text-xs text-muted-foreground">Additional overall bill discount.</p>
                 <Input
+                  ref={discountAmountRef}
                   type="number"
                   min="0"
                   step="0.01"
@@ -1370,6 +1378,16 @@ Pollachi-642001.
                   onChange={(e) => {
                     setExtraDiscount(e.target.value);
                     setHasBillingChanges(true);
+                  }}
+                  onBlur={() => {
+                    const discount = Number(extraDiscount) || 0;
+                    if (totalAmount - discount < 0) {
+                      window.alert("Discount Amount cannot be greater than total payable amount.");
+                      setTimeout(() => {
+                        discountAmountRef.current?.focus();
+                        discountAmountRef.current?.select();
+                      }, 0);
+                    }
                   }}
                   onFocus={selectAllOnFocus}
                   placeholder="Discount"
@@ -1471,10 +1489,9 @@ Pollachi-642001.
                           min="0"
                           step="0.01"
                           value={line.unit_price}
-                          readOnly
-                          disabled
+                          onChange={(e) => updateLine(idx, { unit_price: Number(e.target.value) || 0 })}
                           onFocus={selectAllOnFocus}
-                          className="h-8 text-right bg-muted"
+                          className="h-8 text-right"
                         />
                       </TableCell>
                       <TableCell>
@@ -1529,7 +1546,7 @@ Pollachi-642001.
                 <TableFooter>
                   <TableRow>
                     <TableCell colSpan={7} className="font-semibold">Total Payable</TableCell>
-                    <TableCell className="text-right font-semibold">{money(totalAmount)}</TableCell>
+                    <TableCell className="text-right font-semibold">{money(totalPayableInDetails)}</TableCell>
                   </TableRow>
                 </TableFooter>
               </Table>
