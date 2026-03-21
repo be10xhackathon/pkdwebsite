@@ -28,7 +28,7 @@ function uuid_v4(): string {
 $method = $_SERVER["REQUEST_METHOD"];
 
 if ($method === "GET") {
-  $stmt = $pdo->query("SELECT id, name, specialty, department, mobile, email, patients, rating, status, initials FROM doctors ORDER BY name");
+  $stmt = $pdo->query("SELECT id, name, specialty, department, mobile, email, patients, rating, status, initials FROM doctors ORDER BY id");
   echo json_encode($stmt->fetchAll());
   exit;
 }

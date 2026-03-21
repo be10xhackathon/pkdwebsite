@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type FocusEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -14,8 +14,9 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
+import { Trash2 } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
-import { apiGet, apiPost, apiPut } from "@/lib/api";
+import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import { nowInIST, todayISOInIST } from "@/lib/datetime";
 
 interface PatientRow {
@@ -25,6 +26,7 @@ interface PatientRow {
   age: number;
   gender: string;
   mobile: string;
+  address?: string;
   location: string;
   status: string;
   registered_date: string;
@@ -37,6 +39,11 @@ interface ServiceRow {
   category: string;
   fee_amount: string | number;
   gst?: string | number;
+}
+
+interface DoctorRow {
+  id: string;
+  name: string;
 }
 
 type BillLine = {
@@ -99,6 +106,7 @@ type LoadIssue = {
   source: string;
   message: string;
 };
+const NEW_BILL_OPTION_VALUE = "__new_bill__";
 
 const toDateOnly = (value?: string) => {
   if (!value) return "";
@@ -165,6 +173,19 @@ const computeLineTotal = (qty: number, unitPrice: number, gst: number, discountA
   return taxable + ((taxable * safeGst) / 100);
 };
 
+const computeDiscountFromAmount = (qty: number, unitPrice: number, gst: number, amount: number) => {
+  const safeQty = Number.isFinite(qty) ? Math.max(0, Math.trunc(qty)) : 0;
+  const safePrice = Number.isFinite(unitPrice) ? Math.max(0, unitPrice) : 0;
+  const safeGst = Number.isFinite(gst) ? Math.max(0, Math.trunc(gst)) : 0;
+  const safeAmount = Number.isFinite(amount) ? Math.max(0, amount) : 0;
+
+  const gross = safeQty * safePrice;
+  const gstFactor = 1 + safeGst / 100;
+  const taxableFromAmount = gstFactor > 0 ? safeAmount / gstFactor : safeAmount;
+  const discount = Math.max(0, gross - taxableFromAmount);
+  return discount;
+};
+
 const Billing = () => {
   const location = useLocation();
   const queryPatientCode = new URLSearchParams(location.search).get("patient_code") || "";
@@ -172,6 +193,7 @@ const Billing = () => {
   const [loading, setLoading] = useState(true);
   const [patients, setPatients] = useState<PatientRow[]>([]);
   const [services, setServices] = useState<ServiceRow[]>([]);
+  const [doctors, setDoctors] = useState<DoctorRow[]>([]);
   const [savedBills, setSavedBills] = useState<BillMasterRow[]>([]);
   const [billsLoading, setBillsLoading] = useState(false);
   const [selectedBillId, setSelectedBillId] = useState<number | null>(null);
@@ -187,6 +209,11 @@ const Billing = () => {
   const [paidAmount, setPaidAmount] = useState("0");
   const [extraDiscount, setExtraDiscount] = useState("0");
   const [billNotes, setBillNotes] = useState("");
+  const [recentlyCreatedBillId, setRecentlyCreatedBillId] = useState<number | null>(null);
+  const [recentlyCreatedBillNo, setRecentlyCreatedBillNo] = useState("");
+  const [cancelingBill, setCancelingBill] = useState(false);
+  const [hasBillingChanges, setHasBillingChanges] = useState(false);
+  const patientLookupRef = useRef<HTMLInputElement | null>(null);
   const detailDescriptionRefs = useRef<Array<HTMLInputElement | null>>([]);
 
   useEffect(() => {
@@ -196,6 +223,7 @@ const Billing = () => {
         const sources = [
           { key: "patients", path: "/patients" },
           { key: "services", path: "/services" },
+          { key: "doctors", path: "/doctors" },
         ] as const;
         const settled = await Promise.allSettled(sources.map((s) => apiGet<any[]>(s.path)));
 
@@ -221,9 +249,11 @@ const Billing = () => {
 
         const patientsResp = getData(0) as PatientRow[];
         const servicesResp = getData(1) as ServiceRow[];
+        const doctorsResp = getData(2) as DoctorRow[];
 
         setPatients(patientsResp);
         setServices(servicesResp);
+        setDoctors(doctorsResp);
         setLoadIssues(issues);
 
         if (queryPatientCode) {
@@ -256,10 +286,21 @@ const Billing = () => {
   }, [queryPatientCode]);
 
   useEffect(() => {
+    const t = setTimeout(() => {
+      patientLookupRef.current?.focus();
+      patientLookupRef.current?.select();
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
+
+  useEffect(() => {
     const loadBills = async () => {
       // Clear previous patient's bill state immediately so details refresh on patient switch.
       setSavedBills([]);
       setSelectedBillId(null);
+      setRecentlyCreatedBillId(null);
+      setRecentlyCreatedBillNo("");
+      setHasBillingChanges(false);
       if (!selectedPatientCode) {
         setBillsLoading(false);
         return;
@@ -291,7 +332,7 @@ const Billing = () => {
   );
 
   const selectedBill = useMemo(
-    () => savedBills.find((b) => b.bill_id === selectedBillId) || savedBills[0] || null,
+    () => (selectedBillId ? savedBills.find((b) => b.bill_id === selectedBillId) || null : null),
     [savedBills, selectedBillId]
   );
 
@@ -327,6 +368,7 @@ const Billing = () => {
   }, [billsLoading, selectedBill]);
 
   const updateLine = (index: number, patch: Partial<BillLine>) => {
+    setHasBillingChanges(true);
     setBillingLines((prev) =>
       prev.map((line, i) => {
         if (i !== index) return line;
@@ -339,24 +381,70 @@ const Billing = () => {
     );
   };
 
+  const updateLineAmount = (index: number, enteredAmount: number) => {
+    setHasBillingChanges(true);
+    setBillingLines((prev) =>
+      prev.map((line, i) => {
+        if (i !== index) return line;
+        const qty = Math.max(0, Math.trunc(Number(line.qty || 0)));
+        const gst = Math.max(0, Math.trunc(Number(line.gst || 0)));
+        const unitPrice = Math.max(0, Number(line.unit_price || 0));
+        const safeAmount = Math.max(0, Number(enteredAmount || 0));
+        const derivedDiscount = computeDiscountFromAmount(qty, unitPrice, gst, safeAmount);
+        return {
+          ...line,
+          qty,
+          gst,
+          discount_amount: derivedDiscount,
+          amount: safeAmount,
+        };
+      })
+    );
+  };
+
+  const deleteDetailRow = (index: number) => {
+    setHasBillingChanges(true);
+    setBillingLines((prev) =>
+      prev
+        .filter((_, i) => i !== index)
+        .map((line, i) => ({
+          ...line,
+          line_no: i + 1,
+        }))
+    );
+  };
+
   const onDescriptionChange = (index: number, text: string) => {
-    const typed = text;
-    const exact = services.find((s) => s.service_name.toLowerCase() === typed.trim().toLowerCase());
-    if (exact) {
-      const unitPrice = Number(exact.fee_amount || 0) || 0;
-      const gst = Number(exact.gst || 0) || 0;
+    const typed = String(text || "");
+    const search = typed.trim().toLowerCase();
+    const matched = search
+      ? services.find((s) => s.service_name.toLowerCase().startsWith(search)) ||
+        services.find((s) => s.service_name.toLowerCase().includes(search))
+      : null;
+
+    if (matched) {
+      const unitPrice = Number(matched.fee_amount || 0) || 0;
+      const gst = Number(matched.gst || 0) || 0;
       updateLine(index, {
-        description: exact.service_name,
-        service_name: exact.service_name,
-        service_id: Number(exact.service_id || 0),
-        service_code: String(exact.service_code || ""),
-        category: String(exact.category || "General"),
+        description: typed,
+        service_name: matched.service_name,
+        service_id: Number(matched.service_id || 0),
+        service_code: String(matched.service_code || ""),
+        category: String(matched.category || "General"),
         unit_price: unitPrice,
         gst,
       });
       return;
     }
-    updateLine(index, { description: typed, service_name: typed });
+    updateLine(index, {
+      description: typed,
+      service_name: typed,
+      service_id: 0,
+      service_code: "",
+      category: "General",
+      unit_price: 0,
+      gst: 0,
+    });
   };
 
   const addDetailRow = () => {
@@ -378,6 +466,7 @@ const Billing = () => {
     const gst = Number(preferredService?.gst || 0) || 0;
     const discountAmount = 0;
     const nextLineNo = billingLines.length > 0 ? Math.max(...billingLines.map((l) => l.line_no || 0), 0) + 1 : 1;
+    setHasBillingChanges(true);
     setBillingLines((prev) => [
       ...prev,
       {
@@ -405,21 +494,58 @@ const Billing = () => {
   };
 
   const totalAmount = useMemo(() => billingLines.reduce((sum, line) => sum + line.amount, 0), [billingLines]);
+  const currentPaymentStatus = useMemo(() => {
+    const fromBill = (selectedBill?.payment_status || "").trim();
+    if (fromBill) return fromBill;
+    const paid = Number(paidAmount) || 0;
+    if (totalAmount <= 0) return "Unpaid";
+    if (paid <= 0) return "Unpaid";
+    if (paid >= totalAmount) return "Paid";
+    return "Partially Paid";
+  }, [selectedBill?.payment_status, paidAmount, totalAmount]);
 
   const onPatientLookupChange = (value: string) => {
     setPatientLookup(value);
     const resolvedCode = resolvePatientCodeFromLookup(value, patientOptions);
     if (resolvedCode) {
       setSelectedPatientCode(resolvedCode);
+      setHasBillingChanges(false);
     }
   };
 
-  const selectedBillOptionValue = selectedBillId ? String(selectedBillId) : "";
+  const selectedBillOptionValue = selectedBillId ? String(selectedBillId) : NEW_BILL_OPTION_VALUE;
+  const isNewBillSelected = selectedBillId === null;
 
   const onBillSelectionChange = (value: string) => {
+    if (value === NEW_BILL_OPTION_VALUE) {
+      setSelectedBillId(null);
+      setHasBillingChanges(false);
+      return;
+    }
     const id = Number(value);
     if (Number.isFinite(id) && id > 0) {
       setSelectedBillId(id);
+      setHasBillingChanges(false);
+    }
+  };
+
+  const deleteSavedBill = async (bill: BillMasterRow) => {
+    const ok = window.confirm(`Are you sure you want to delete bill ${bill.bill_no}?`);
+    if (!ok) return;
+    try {
+      await apiDelete(`/bills/${bill.bill_id}`);
+      const rows = await apiGet<BillMasterRow[]>(`/bills?patient_code=${encodeURIComponent(selectedPatientCode)}`);
+      const safeRows = Array.isArray(rows) ? rows : [];
+      setSavedBills(safeRows);
+      setSelectedBillId((safeRows.length ? safeRows[0].bill_id : null) ?? null);
+      if (recentlyCreatedBillId === bill.bill_id) {
+        setRecentlyCreatedBillId(null);
+        setRecentlyCreatedBillNo("");
+      }
+      setHasBillingChanges(false);
+      toast({ title: "Bill deleted", description: `${bill.bill_no} deleted successfully.` });
+    } catch (error: any) {
+      toast({ title: "Failed to delete bill", description: error?.message || "Could not delete bill.", variant: "destructive" });
     }
   };
 
@@ -428,7 +554,7 @@ const Billing = () => {
       setBillDate(toDateOnly(selectedBill.bill_date) || todayISOInIST());
       setBillType(normalizeBillType(selectedBill.bill_type));
       setPaymentMode(selectedBill.payment_mode || "Cash");
-      setConsultantName((selectedBill.consultant || "").trim());
+      setConsultantName(((selectedBill.consultant || "").trim()) || (doctors[0]?.name || ""));
       setPaidAmount(String(Number(selectedBill.paid_amount || 0)));
       setExtraDiscount(String(Number(selectedBill.discount_amount || 0)));
       setBillNotes(selectedBill.notes || "");
@@ -438,28 +564,61 @@ const Billing = () => {
     setBillDate(todayISOInIST());
     setBillType("OPD");
     setPaymentMode("Cash");
-    setConsultantName("");
+    setConsultantName(doctors[0]?.name || "");
     setPaidAmount("0");
     setExtraDiscount("0");
     setBillNotes("");
-  }, [selectedBill, selectedPatientCode]);
+    setHasBillingChanges(false);
+  }, [selectedBill, selectedPatientCode, doctors]);
 
-  const saveOrUpdateBill = async (mode: "create" | "update") => {
+  const saveOrUpdateBill = async (mode: "create" | "update", options?: { skipDirtyConfirm?: boolean }) => {
     if (!selectedPatientCode) {
       toast({ title: "Patient required", description: "Select a patient first.", variant: "destructive" });
-      return;
+      return false;
     }
-    if (!billingLines.length) {
-      toast({ title: "No bill lines", description: "No billable records found for this patient.", variant: "destructive" });
-      return;
+    const preferredService =
+      findService(
+        services,
+        (s) => (s.category || "").toLowerCase() === "consultation" || s.service_name.toLowerCase().includes("consultation")
+      ) || services[0];
+
+    const autoLineForCreate: BillLine[] =
+      mode === "create" && billingLines.length === 0 && preferredService
+        ? [
+            {
+              line_no: 1,
+              service_id: Number(preferredService.service_id || 0),
+              service_code: String(preferredService.service_code || ""),
+              service_name: String(preferredService.service_name || "Service"),
+              category: String(preferredService.category || "General"),
+              description: String(preferredService.service_name || "Service"),
+              qty: 1,
+              unit_price: Number(preferredService.fee_amount || 0) || 0,
+              gst: Number(preferredService.gst || 0) || 0,
+              discount_amount: 0,
+              amount: computeLineTotal(
+                1,
+                Number(preferredService.fee_amount || 0) || 0,
+                Number(preferredService.gst || 0) || 0,
+                0
+              ),
+            },
+          ]
+        : [];
+
+    const linesToSave = billingLines.length ? billingLines : autoLineForCreate;
+
+    if (!linesToSave.length) {
+      toast({ title: "No bill lines", description: "Add at least one bill detail row.", variant: "destructive" });
+      return false;
     }
-    if (billingLines.some((line) => !line.service_id || line.service_id <= 0)) {
+    if (linesToSave.some((line) => !line.service_id || line.service_id <= 0)) {
       toast({
         title: "Service mapping missing",
         description: "One or more bill lines are not mapped to Services table. Please verify services.",
         variant: "destructive",
       });
-      return;
+      return false;
     }
 
     const formatBillDateTime12 = (dateText?: string) => {
@@ -481,14 +640,14 @@ const Billing = () => {
       bill_date: mode === "create" ? formatBillDateTime12(billDate) : (billDate || null),
       bill_type: normalizeBillType(billType),
       payment_mode: paymentMode || null,
-      consultant: consultantName || null,
+      consultant: (consultantName || "Consultant").trim(),
       paid_amount: Number(paidAmount) || 0,
       discount_amount: Number(extraDiscount) || 0,
       notes: billNotes || null,
-      details: billingLines.map((line) => ({
+      details: linesToSave.map((line) => ({
         service_id: line.service_id,
         service_code: line.service_code,
-        service_name: line.description || line.service_name,
+        service_name: line.service_name || line.description,
         category: line.category,
         qty: line.qty,
         unit_price: line.unit_price,
@@ -504,27 +663,123 @@ const Billing = () => {
 
     try {
       setSaving(true);
+      const creatingFromNewBill = mode === "create" && isNewBillSelected;
+      if (mode === "update") {
+        if (!hasBillingChanges) {
+          window.alert("There's nothing changed in the bill.");
+          return false;
+        }
+        if (hasBillingChanges && !options?.skipDirtyConfirm) {
+          const billLabel = selectedBill?.bill_no || "selected bill";
+          const okToUpdate = window.confirm(`Are you sure you want to update ${billLabel}?`);
+          if (!okToUpdate) {
+            return false;
+          }
+        }
+      }
+      let createdMeta: { bill_id: number; bill_no: string } | null = null;
       if (mode === "update") {
         if (!selectedBill) {
           toast({ title: "No bill selected", description: "Create a bill first.", variant: "destructive" });
-          return;
+          return false;
         }
         await apiPut(`/bills/${selectedBill.bill_id}`, payload);
         toast({ title: "Bill updated", description: `Bill #${selectedBill.bill_no} updated successfully.` });
       } else {
-        const created = await apiPost<{ bill_id: number; bill_no: string }>("/bills", payload);
-        toast({ title: "Bill created", description: `Bill #${created.bill_no} created successfully.` });
+        createdMeta = await apiPost<{ bill_id: number; bill_no: string }>("/bills", payload);
+        toast({ title: "Bill created", description: `Bill #${createdMeta.bill_no} created successfully.` });
       }
 
       const rows = await apiGet<BillMasterRow[]>(`/bills?patient_code=${encodeURIComponent(selectedPatientCode)}`);
       const safeRows = Array.isArray(rows) ? rows : [];
       setSavedBills(safeRows);
-      setSelectedBillId((safeRows.length ? safeRows[0].bill_id : null) ?? null);
+      if (mode === "create") {
+        const createdById =
+          typeof createdMeta?.bill_id === "number" ? safeRows.find((b) => b.bill_id === createdMeta.bill_id) : null;
+        const createdRow = createdById || safeRows[0] || null;
+        setSelectedBillId(createdRow?.bill_id ?? null);
+        if (creatingFromNewBill && createdRow) {
+          setRecentlyCreatedBillId(createdRow.bill_id);
+          setRecentlyCreatedBillNo(createdRow.bill_no);
+        } else {
+          setRecentlyCreatedBillId(null);
+          setRecentlyCreatedBillNo("");
+        }
+      } else {
+        setSelectedBillId((safeRows.length ? safeRows[0].bill_id : null) ?? null);
+        // After successful update, this is no longer a "newly created and cancellable" bill.
+        setRecentlyCreatedBillId(null);
+        setRecentlyCreatedBillNo("");
+      }
+      setHasBillingChanges(false);
+      return true;
     } catch (error: any) {
       toast({ title: "Failed to save bill", description: error?.message || "Could not persist billing data.", variant: "destructive" });
+      return false;
     } finally {
       setSaving(false);
     }
+  };
+
+  const cancelNewBill = async (options?: { skipConfirm?: boolean }) => {
+    if (!selectedPatientCode) return;
+    const billToCancel =
+      (recentlyCreatedBillId ? savedBills.find((b) => b.bill_id === recentlyCreatedBillId) : null) ||
+      (recentlyCreatedBillNo ? savedBills.find((b) => b.bill_no === recentlyCreatedBillNo) : null) ||
+      null;
+    if (!billToCancel) {
+      toast({ title: "Cancel not available", description: "No newly created bill found to cancel.", variant: "destructive" });
+      return false;
+    }
+
+    if (!options?.skipConfirm) {
+      const ok = window.confirm(`Cancel bill ${billToCancel.bill_no}? This will delete bill master and details.`);
+      if (!ok) return false;
+    }
+
+    try {
+      setCancelingBill(true);
+      await apiDelete(`/bills/${billToCancel.bill_id}`);
+      const rows = await apiGet<BillMasterRow[]>(`/bills?patient_code=${encodeURIComponent(selectedPatientCode)}`);
+      const safeRows = Array.isArray(rows) ? rows : [];
+      setSavedBills(safeRows);
+      setSelectedBillId(null);
+      setRecentlyCreatedBillId(null);
+      setRecentlyCreatedBillNo("");
+      setHasBillingChanges(false);
+      toast({ title: "Bill cancelled", description: `${billToCancel.bill_no} deleted successfully.` });
+      return true;
+    } catch (error: any) {
+      toast({ title: "Failed to cancel bill", description: error?.message || "Could not cancel bill.", variant: "destructive" });
+      return false;
+    } finally {
+      setCancelingBill(false);
+    }
+  };
+
+  const handleSelectSavedBill = async (bill: BillMasterRow) => {
+    if (canCancelBill && recentlyCreatedBillId && bill.bill_id !== recentlyCreatedBillId) {
+      const cancelAndContinue = window.confirm("You have a new bill in the process. Cancel it?");
+      if (!cancelAndContinue) return;
+      const cancelled = await cancelNewBill({ skipConfirm: true });
+      if (!cancelled) return;
+    }
+    setSelectedBillId(bill.bill_id);
+    setHasBillingChanges(false);
+  };
+
+  const canCreateBill = !saving && !loading && !!selectedPatientCode && isNewBillSelected;
+  const canCancelBill =
+    !saving &&
+    !cancelingBill &&
+    !!recentlyCreatedBillId &&
+    !!selectedBill &&
+    selectedBill.bill_id === recentlyCreatedBillId;
+  const canUpdateBill = !saving && !loading && billingLines.length > 0 && !!selectedBill;
+  const canPrintBill = !loading && billingLines.length > 0;
+  const canAddDetailRow = !loading && !!selectedPatientCode;
+  const selectAllOnFocus = (e: FocusEvent<HTMLInputElement>) => {
+    e.currentTarget.select();
   };
 
   const printBill = () => {
@@ -559,7 +814,7 @@ const Billing = () => {
     };
     const { dateText: billPrintDate, timeText: billPrintTime } = toDateTimeParts(selectedBill?.bill_date);
     const ageGender = selectedPatient ? `${selectedPatient.age}/${selectedPatient.gender}` : "-";
-    const patientAddress = selectedPatient?.location || "-";
+    const patientAddress = selectedPatient?.address || selectedPatient?.location || "-";
     const patientPhone = selectedPatient?.mobile || "-";
     const paymentModeLabel = selectedBill?.payment_mode || paymentMode || "-";
     const consultant = (selectedBill?.consultant || consultantName || "—").trim() || "—";
@@ -568,9 +823,30 @@ const Billing = () => {
       billNo
     )}&width=280&height=18&includetext=false`;
     const logoSrc = `${window.location.origin}${import.meta.env.BASE_URL}favicon.png`;
+    const printedAtText = (() => {
+      const source = selectedBill?.bill_date || "";
+      const dt = source ? new Date(source) : nowInIST();
+      const value = Number.isNaN(dt.getTime()) ? nowInIST() : dt;
+      return value.toLocaleString("en-US", {
+        year: "numeric",
+        month: "numeric",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        hour12: true,
+      });
+    })();
 
-    const rows = selectedBill?.details?.length
-      ? selectedBill.details.map((d, idx) => {
+    const rows = billingLines.length
+      ? billingLines.map((line, idx) => ({
+          line: idx + 1,
+          description: line.description,
+          qty: Number(line.qty || 0),
+          rate: Number(line.unit_price || 0),
+          discount: Number(line.discount_amount || 0),
+          amount: Number(line.amount || 0),
+        }))
+      : (selectedBill?.details || []).map((d, idx) => {
           const qty = Number(d.qty || 0);
           const rate = Number(d.unit_price || 0);
           const amount = Number(d.line_total || 0);
@@ -584,15 +860,7 @@ const Billing = () => {
             discount: explicitDiscount > 0 ? explicitDiscount : inferredDiscount,
             amount,
           };
-        })
-      : billingLines.map((line, idx) => ({
-          line: idx + 1,
-          description: line.description,
-          qty: Number(line.qty || 0),
-          rate: Number(line.unit_price || 0),
-          discount: Number(line.discount_amount || 0),
-          amount: Number(line.amount || 0),
-        }));
+        });
 
     const total = rows.reduce((sum, row) => sum + row.amount, 0);
     const totalAmountPaid = total - discountAmount;
@@ -618,6 +886,10 @@ const Billing = () => {
           <title>Bill ${billNo}</title>
           <style>
             body { font-family: "Courier New", Courier, monospace; padding: 24px; color: #000; }
+            .top-strip { display: grid; grid-template-columns: 1fr 1fr 1fr; align-items: center; font-size: 11px; margin-bottom: 8px; color: #111827; }
+            .top-strip .left { text-align: left; }
+            .top-strip .center { text-align: center; }
+            .top-strip .right { text-align: right; }
             .bill-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
             .header-left { display: flex; flex-direction: row; align-items: center; gap: 10px; }
             .hospital-logo { width: 96px; height: 96px; object-fit: cover; border-radius: 6px; }
@@ -657,6 +929,11 @@ const Billing = () => {
           </style>
         </head>
         <body>
+          <div class="top-strip">
+            <div class="left">${escapeHtml(printedAtText)}</div>
+            <div class="center">${escapeHtml(billNo)}</div>
+            <div class="right">&nbsp;</div>
+          </div>
           <div class="bill-header">
             <div class="header-left">
               <img class="hospital-logo" src="${logoSrc}" alt="Hospital Logo" />
@@ -825,87 +1102,165 @@ Pollachi-642001.
     }, 150);
   };
 
+  const handlePrintBill = async () => {
+    if (hasBillingChanges && canUpdateBill) {
+      const saveAndPrint = window.confirm("Do you want to save the changes and print bill?");
+      if (saveAndPrint) {
+        const updated = await saveOrUpdateBill("update", { skipDirtyConfirm: true });
+        if (!updated) return;
+      }
+    }
+    printBill();
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      // Global billing hotkeys: Alt + key
+      if (!(e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey)) return;
+
+      const key = e.key.toLowerCase();
+      if (key === "a" && canAddDetailRow) {
+        e.preventDefault();
+        addDetailRow();
+        return;
+      }
+      if (key === "n" && canCreateBill) {
+        e.preventDefault();
+        void saveOrUpdateBill("create");
+        return;
+      }
+      if (key === "c" && canCancelBill) {
+        e.preventDefault();
+        void cancelNewBill();
+        return;
+      }
+      if (key === "u" && canUpdateBill) {
+        e.preventDefault();
+        void saveOrUpdateBill("update");
+        return;
+      }
+      if (key === "p" && canPrintBill) {
+        e.preventDefault();
+        void handlePrintBill();
+        return;
+      }
+      if (key === "d" && billingLines.length > 0) {
+        e.preventDefault();
+        deleteDetailRow(billingLines.length - 1);
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    canAddDetailRow,
+    canCancelBill,
+    canCreateBill,
+    canPrintBill,
+    canUpdateBill,
+    billingLines.length,
+    addDetailRow,
+    cancelNewBill,
+    printBill,
+    saveOrUpdateBill,
+    handlePrintBill,
+  ]);
+
   return (
     <DashboardLayout title="Billing" subtitle="Patient Billing">
       <div className="space-y-6">
-        <Card className="border-none shadow-sm">
-          <CardHeader><CardTitle className="text-base">Patient Selection</CardTitle></CardHeader>
-          <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="space-y-2">
-              <Label>Patient (Name - Code)</Label>
-              <Input
-                list="billing-patient-options"
-                value={patientLookup}
-                onChange={(e) => onPatientLookupChange(e.target.value)}
-                onBlur={(e) => {
-                  const resolvedCode = resolvePatientCodeFromLookup(e.currentTarget.value, patientOptions);
-                  if (resolvedCode) {
-                    const matched = patientOptions.find((p) => p.patient_code === resolvedCode);
-                    setSelectedPatientCode(resolvedCode);
-                    setPatientLookup(matched ? `${matched.name} - ${matched.patient_code}` : resolvedCode);
-                    return;
-                  }
-                  setSelectedPatientCode("");
-                  setSavedBills([]);
-                  setSelectedBillId(null);
-                }}
-                onFocus={(e) => e.currentTarget.select()}
-                placeholder="Type patient name or code"
-              />
-              <datalist id="billing-patient-options">
-                {patientOptions.map((p) => (
-                  <option key={p.patient_code} value={`${p.name} - ${p.patient_code}`} />
-                ))}
-              </datalist>
-              <datalist id="billing-service-options">
-                {services.map((s) => (
-                  <option key={`${s.service_id}-${s.service_code}`} value={s.service_name} />
-                ))}
-              </datalist>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                <div className="space-y-1">
-                  <Label>Bill No.</Label>
-                  <select
-                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                    value={selectedBillOptionValue}
-                    onChange={(e) => onBillSelectionChange(e.target.value)}
-                    aria-label="Bill No"
-                  >
-                    {savedBills.map((b) => (
-                      <option key={b.bill_id} value={String(b.bill_id)}>
-                        {b.bill_no}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="space-y-1">
-                  <Label>Bill Type</Label>
-                  <select
-                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                    value={billType}
-                    onChange={(e) => setBillType(e.target.value)}
-                    aria-label="Bill Type"
-                  >
-                    <option value="IPD">IPD</option>
-                    <option value="OPD">OPD</option>
-                    <option value="Other">Others</option>
-                  </select>
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+          <Card className="border-none shadow-sm">
+            <CardHeader><CardTitle className="text-base">Patient Selection</CardTitle></CardHeader>
+            <CardContent className="grid grid-cols-1 gap-4">
+              <div className="space-y-2">
+                <Label>Patient (Name - Code)</Label>
+                <p className="text-xs text-muted-foreground">Search and select a patient using name or patient code.</p>
+                <Input
+                  ref={patientLookupRef}
+                  list="billing-patient-options"
+                  value={patientLookup}
+                  onChange={(e) => onPatientLookupChange(e.target.value)}
+                  onBlur={(e) => {
+                    const resolvedCode = resolvePatientCodeFromLookup(e.currentTarget.value, patientOptions);
+                    if (resolvedCode) {
+                      const matched = patientOptions.find((p) => p.patient_code === resolvedCode);
+                      setSelectedPatientCode(resolvedCode);
+                      setPatientLookup(matched ? `${matched.name} - ${matched.patient_code}` : resolvedCode);
+                      setHasBillingChanges(false);
+                      return;
+                    }
+                    setSelectedPatientCode("");
+                    setSavedBills([]);
+                    setSelectedBillId(null);
+                    setHasBillingChanges(false);
+                  }}
+                  onFocus={(e) => e.currentTarget.select()}
+                  placeholder="Type patient name or code"
+                />
+                <datalist id="billing-patient-options">
+                  {patientOptions.map((p) => (
+                    <option key={p.patient_code} value={`${p.name} - ${p.patient_code}`} />
+                  ))}
+                </datalist>
+                <datalist id="billing-service-options">
+                  {services.map((s) => (
+                    <option key={`${s.service_id}-${s.service_code}`} value={s.service_name} />
+                  ))}
+                </datalist>
+                <datalist id="billing-doctor-options">
+                  {doctors.map((d) => (
+                    <option key={d.id} value={d.name} />
+                  ))}
+                </datalist>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                  <div className="space-y-1">
+                    <Label>Bill No.</Label>
+                    <p className="text-xs text-muted-foreground">Select an existing bill number for the selected patient.</p>
+                    <select
+                      className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                      value={selectedBillOptionValue}
+                      onChange={(e) => onBillSelectionChange(e.target.value)}
+                      aria-label="Bill No"
+                    >
+                      {savedBills.map((b) => (
+                        <option key={b.bill_id} value={String(b.bill_id)}>
+                          {b.bill_no}
+                        </option>
+                      ))}
+                      <option value={NEW_BILL_OPTION_VALUE}>New Bill</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1 flex items-end">
+                    <Button
+                      className="w-full"
+                      onClick={() => void saveOrUpdateBill("create")}
+                      disabled={!canCreateBill}
+                      title="Alt+N"
+                    >
+                      {saving ? "Saving..." : "Create Bill"}
+                    </Button>
+                  </div>
                 </div>
               </div>
-            </div>
-            <div className="space-y-1 text-sm">
+            </CardContent>
+          </Card>
+
+          <Card className="border-none shadow-sm">
+            <CardHeader><CardTitle className="text-base">Patient Details</CardTitle></CardHeader>
+            <CardContent className="space-y-1 text-sm">
               <p><span className="text-muted-foreground">Patient Code:</span> {selectedPatient?.patient_code || "—"}</p>
               <p><span className="text-muted-foreground">Name:</span> {selectedPatient?.name || "—"}</p>
               <p><span className="text-muted-foreground">Age/Gender:</span> {selectedPatient ? `${selectedPatient.age} / ${selectedPatient.gender}` : "—"}</p>
               <p><span className="text-muted-foreground">Mobile:</span> {selectedPatient?.mobile || "—"}</p>
-              <p><span className="text-muted-foreground">Location:</span> {selectedPatient?.location || "—"}</p>
-            </div>
-          </CardContent>
-        </Card>
+              <p><span className="text-muted-foreground">Address:</span> {selectedPatient?.address || "—"}</p>
+            </CardContent>
+          </Card>
+        </div>
 
         <Card className="border-none shadow-sm">
-          <CardHeader>
-            <CardTitle className="text-base">Itemized Bill (DB-Driven)</CardTitle>
+            <CardHeader>
+            <CardTitle className="text-base">Itemized Bill</CardTitle>
           </CardHeader>
           <CardContent>
             {loadIssues.length > 0 ? (
@@ -920,84 +1275,126 @@ Pollachi-642001.
                 </ul>
               </div>
             ) : null}
-            <div className="mb-4 flex flex-wrap items-center gap-2">
-              <Input
-                type="date"
-                value={billDate}
-                onChange={(e) => setBillDate(e.target.value)}
-                className="w-[170px]"
-                aria-label="Bill Date"
-              />
-              <select
-                className="h-10 rounded-md border border-input bg-background px-3 text-sm"
-                value={paymentMode}
-                onChange={(e) => setPaymentMode(e.target.value)}
-                aria-label="Payment Mode"
-              >
-                <option value="Cash">Cash</option>
-                <option value="Card">Card</option>
-                <option value="UPI">UPI</option>
-                <option value="Net Banking">Net Banking</option>
-                <option value="Insurance">Insurance</option>
-              </select>
-              <Input
-                value={consultantName}
-                onChange={(e) => setConsultantName(e.target.value)}
-                className="w-[220px]"
-                placeholder="Consultant"
-                aria-label="Consultant"
-              />
-              <Input
-                type="number"
-                min="0"
-                step="0.01"
-                value={paidAmount}
-                onChange={(e) => setPaidAmount(e.target.value)}
-                className="w-[140px]"
-                placeholder="Paid Amount"
-                aria-label="Paid Amount"
-              />
-              <Input
-                type="number"
-                min="0"
-                step="0.01"
-                value={extraDiscount}
-                onChange={(e) => setExtraDiscount(e.target.value)}
-                className="w-[150px]"
-                placeholder="Discount"
-                aria-label="Discount Amount"
-              />
-              <Input
-                value={billNotes}
-                onChange={(e) => setBillNotes(e.target.value)}
-                className="min-w-[220px] flex-1"
-                placeholder="Notes"
-                aria-label="Bill Notes"
-              />
-              <Button type="button" variant="outline" onClick={addDetailRow} disabled={loading}>
-                + Add Detail Row
-              </Button>
-              <Button onClick={() => void saveOrUpdateBill("create")} disabled={saving || loading || billingLines.length === 0}>
-                {saving ? "Saving..." : "Create Bill"}
-              </Button>
-              <Button
-                variant="secondary"
-                onClick={() => void saveOrUpdateBill("update")}
-                disabled={saving || loading || billingLines.length === 0 || !selectedBill}
-              >
-                {saving ? "Saving..." : "Update Bill"}
-              </Button>
-              <button
-                type="button"
-                className="text-sm font-medium text-primary underline underline-offset-2"
-                onClick={printBill}
-                disabled={loading || billingLines.length === 0}
-              >
-                Print Bill
-              </button>
-              <span className="text-sm text-muted-foreground">
-                {selectedBill ? `Latest Bill: ${selectedBill.bill_no}` : "No saved bill for this patient yet"}
-              </span>
+            <div className="mb-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <Label>Bill Date</Label>
+                <p className="text-xs text-muted-foreground">Billing date used for bill header and record timestamp.</p>
+                <Input
+                  type="date"
+                  value={billDate}
+                  onChange={(e) => {
+                    setBillDate(e.target.value);
+                    setHasBillingChanges(true);
+                  }}
+                  onFocus={selectAllOnFocus}
+                  aria-label="Bill Date"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label>Bill Type</Label>
+                <p className="text-xs text-muted-foreground">Bill category for this bill.</p>
+                <select
+                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                  value={billType}
+                  onChange={(e) => {
+                    setBillType(e.target.value);
+                    setHasBillingChanges(true);
+                  }}
+                  aria-label="Bill Type"
+                >
+                  <option value="OPD">OPD</option>
+                  <option value="IPD">IPD</option>
+                  <option value="Other">Other</option>
+                  <option value="Others">Others</option>
+                </select>
+              </div>
+              <div className="space-y-1">
+                <Label>Payment Mode</Label>
+                <p className="text-xs text-muted-foreground">How payment is planned/received for this bill.</p>
+                <select
+                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                  value={paymentMode}
+                  onChange={(e) => {
+                    setPaymentMode(e.target.value);
+                    setHasBillingChanges(true);
+                  }}
+                  aria-label="Payment Mode"
+                >
+                  <option value="Cash">Cash</option>
+                  <option value="Card">Card</option>
+                  <option value="UPI">UPI</option>
+                  <option value="Net Banking">Net Banking</option>
+                  <option value="Insurance">Insurance</option>
+                </select>
+              </div>
+              <div className="space-y-1">
+                <Label>Consultant</Label>
+                <p className="text-xs text-muted-foreground">Consulting doctor for this billing transaction.</p>
+                <Input
+                  list="billing-doctor-options"
+                  value={consultantName}
+                  onChange={(e) => {
+                    setConsultantName(e.target.value);
+                    setHasBillingChanges(true);
+                  }}
+                  onFocus={selectAllOnFocus}
+                  placeholder="Consultant"
+                  aria-label="Consultant"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label>Paid Amount</Label>
+                <p className="text-xs text-muted-foreground">Amount already paid by patient.</p>
+                <Input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={paidAmount}
+                  onChange={(e) => {
+                    setPaidAmount(e.target.value);
+                    setHasBillingChanges(true);
+                  }}
+                  onFocus={selectAllOnFocus}
+                  placeholder="Paid Amount"
+                  aria-label="Paid Amount"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label>Discount Amount</Label>
+                <p className="text-xs text-muted-foreground">Additional overall bill discount.</p>
+                <Input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={extraDiscount}
+                  onChange={(e) => {
+                    setExtraDiscount(e.target.value);
+                    setHasBillingChanges(true);
+                  }}
+                  onFocus={selectAllOnFocus}
+                  placeholder="Discount"
+                  aria-label="Discount Amount"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label>Payment Status</Label>
+                <p className="text-xs text-muted-foreground">Payment state based on bill/paid amount (read-only).</p>
+                <Input value={currentPaymentStatus} readOnly disabled aria-label="Payment Status (Read Only)" className="bg-muted" />
+              </div>
+              <div className="space-y-1">
+                <Label>Notes</Label>
+                <p className="text-xs text-muted-foreground">Optional remarks for billing/audit reference.</p>
+                <Input
+                  value={billNotes}
+                  onChange={(e) => {
+                    setBillNotes(e.target.value);
+                    setHasBillingChanges(true);
+                  }}
+                  onFocus={selectAllOnFocus}
+                  placeholder="Notes"
+                  aria-label="Bill Notes"
+                />
+              </div>
             </div>
             {loading ? (
               <p className="text-sm text-muted-foreground">Loading billing records...</p>
@@ -1007,18 +1404,43 @@ Pollachi-642001.
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Sl.no</TableHead>
-                    <TableHead>Description</TableHead>
-                    <TableHead>Qty</TableHead>
-                    <TableHead className="text-right">Unit Price</TableHead>
-                    <TableHead className="text-right">GST</TableHead>
-                    <TableHead className="text-right">Discount</TableHead>
-                    <TableHead className="text-right">Amount</TableHead>
+                    <TableHead>
+                      <div>Sl.no</div>
+                      <div className="text-xs text-muted-foreground font-normal">Detail line number</div>
+                    </TableHead>
+                    <TableHead>
+                      <div>Description</div>
+                      <div className="text-xs text-muted-foreground font-normal">Service name from services master</div>
+                    </TableHead>
+                    <TableHead>
+                      <div>Qty</div>
+                      <div className="text-xs text-muted-foreground font-normal">Service quantity (integer)</div>
+                    </TableHead>
+                    <TableHead className="text-right">
+                      <div>Unit Price</div>
+                      <div className="text-xs text-muted-foreground font-normal">Per-unit service amount</div>
+                    </TableHead>
+                    <TableHead className="text-right">
+                      <div>GST</div>
+                      <div className="text-xs text-muted-foreground font-normal">Tax percentage (integer)</div>
+                    </TableHead>
+                    <TableHead className="text-right">
+                      <div>Discount</div>
+                      <div className="text-xs text-muted-foreground font-normal">Line-level discount amount</div>
+                    </TableHead>
+                    <TableHead className="text-right">
+                      <div>Amount</div>
+                      <div className="text-xs text-muted-foreground font-normal">Final line total</div>
+                    </TableHead>
+                    <TableHead className="text-right">
+                      <div>Delete</div>
+                      <div className="text-xs text-muted-foreground font-normal">Remove line</div>
+                    </TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {billingLines.map((line, idx) => (
-                    <TableRow key={`${line.description}-${idx}`}>
+                    <TableRow key={idx}>
                       <TableCell>{line.line_no || idx + 1}</TableCell>
                       <TableCell>
                         <Input
@@ -1028,6 +1450,7 @@ Pollachi-642001.
                             detailDescriptionRefs.current[idx] = el;
                           }}
                           onChange={(e) => onDescriptionChange(idx, e.target.value)}
+                          onFocus={selectAllOnFocus}
                           className="h-8"
                         />
                       </TableCell>
@@ -1038,6 +1461,7 @@ Pollachi-642001.
                           step="1"
                           value={line.qty}
                           onChange={(e) => updateLine(idx, { qty: Math.max(0, Math.trunc(Number(e.target.value) || 0)) })}
+                          onFocus={selectAllOnFocus}
                           className="h-8"
                         />
                       </TableCell>
@@ -1049,6 +1473,7 @@ Pollachi-642001.
                           value={line.unit_price}
                           readOnly
                           disabled
+                          onFocus={selectAllOnFocus}
                           className="h-8 text-right bg-muted"
                         />
                       </TableCell>
@@ -1059,6 +1484,7 @@ Pollachi-642001.
                           step="1"
                           value={line.gst}
                           onChange={(e) => updateLine(idx, { gst: Math.max(0, Math.trunc(Number(e.target.value) || 0)) })}
+                          onFocus={selectAllOnFocus}
                           className="h-8 text-right"
                         />
                       </TableCell>
@@ -1069,21 +1495,80 @@ Pollachi-642001.
                           step="0.01"
                           value={line.discount_amount}
                           onChange={(e) => updateLine(idx, { discount_amount: Number(e.target.value) || 0 })}
+                          onFocus={selectAllOnFocus}
                           className="h-8 text-right"
                         />
                       </TableCell>
-                      <TableCell className="text-right">{money(line.amount)}</TableCell>
+                      <TableCell>
+                        <Input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={line.amount}
+                          onChange={(e) => updateLineAmount(idx, Number(e.target.value) || 0)}
+                          onFocus={selectAllOnFocus}
+                          className="h-8 text-right"
+                        />
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8 text-destructive"
+                          onClick={() => deleteDetailRow(idx)}
+                          aria-label={`Delete bill detail row ${idx + 1}`}
+                          title="Delete row"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
                 <TableFooter>
                   <TableRow>
-                    <TableCell colSpan={6} className="font-semibold">Total Payable</TableCell>
+                    <TableCell colSpan={7} className="font-semibold">Total Payable</TableCell>
                     <TableCell className="text-right font-semibold">{money(totalAmount)}</TableCell>
                   </TableRow>
                 </TableFooter>
               </Table>
             )}
+            <div className="mt-3 flex items-center justify-between gap-3">
+              <Button type="button" variant="outline" onClick={addDetailRow} disabled={!canAddDetailRow} title="Alt+A">
+                + Add Detail Row
+              </Button>
+              <div className="flex items-center justify-end gap-2">
+                <Button
+                  variant="secondary"
+                  onClick={() => void cancelNewBill()}
+                  disabled={!canCancelBill}
+                  title="Alt+C"
+                >
+                  {cancelingBill ? "Cancelling..." : "Cancel Bill"}
+                </Button>
+                <Button
+                  variant="secondary"
+                  onClick={() => void saveOrUpdateBill("update")}
+                  disabled={!canUpdateBill}
+                  title="Alt+U"
+                >
+                  {saving ? "Saving..." : "Update Bill"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => void handlePrintBill()}
+                  disabled={!canPrintBill}
+                  title="Alt+P"
+                >
+                  Print Bill
+                </Button>
+                <span className="text-sm text-muted-foreground">
+                  {selectedBill ? `Latest Bill: ${selectedBill.bill_no}` : "No saved bill for this patient yet"}
+                </span>
+              </div>
+            </div>
           </CardContent>
         </Card>
 
@@ -1094,17 +1579,34 @@ Pollachi-642001.
               <p className="text-muted-foreground">No bills saved for this patient.</p>
             ) : (
               savedBills.map((b) => (
-                <button
-                  type="button"
+                <div
                   key={b.bill_id}
-                  className={`w-full rounded border p-2 text-left ${selectedBillId === b.bill_id ? "border-primary" : ""}`}
-                  onClick={() => setSelectedBillId(b.bill_id)}
+                  className={`w-full rounded border p-2 ${selectedBillId === b.bill_id ? "border-primary" : ""}`}
                 >
-                  <p className="font-medium">{b.bill_no}</p>
-                  <p className="text-muted-foreground">
-                    {toDateOnly(b.bill_date)} · {money(Number(b.total_amount || 0))} · {b.payment_status}
-                  </p>
-                </button>
+                  <div className="flex items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      className="flex-1 text-left"
+                      onClick={() => void handleSelectSavedBill(b)}
+                    >
+                      <p className="font-medium">{b.bill_no}</p>
+                      <p className="text-muted-foreground">
+                        {toDateOnly(b.bill_date)} · {money(Number(b.total_amount || 0))} · {b.payment_status}
+                      </p>
+                    </button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="h-8 w-8 text-destructive"
+                      onClick={() => void deleteSavedBill(b)}
+                      aria-label={`Delete bill ${b.bill_no}`}
+                      title="Delete bill"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
               ))
             )}
           </CardContent>

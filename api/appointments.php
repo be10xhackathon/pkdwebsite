@@ -380,9 +380,58 @@ if ($_SERVER["REQUEST_METHOD"] === "PUT") {
   exit;
 }
 
+if ($_SERVER["REQUEST_METHOD"] === "DELETE") {
+  $id = isset($_GET["id"]) ? trim((string)$_GET["id"]) : "";
+  if ($id === "") {
+    http_response_code(400);
+    echo json_encode(["message" => "Missing id"]);
+    exit;
+  }
+
+  try {
+    $idCol = appointment_id_column($pdo);
+    $findStmt = $pdo->prepare("SELECT {$idCol} AS id, patient_code FROM appointments WHERE {$idCol} = :id LIMIT 1");
+    $findStmt->execute([":id" => $id]);
+    $row = $findStmt->fetch(PDO::FETCH_ASSOC);
+    if (!$row) {
+      http_response_code(404);
+      echo json_encode(["message" => "Appointment not found"]);
+      exit;
+    }
+
+    $patientCode = isset($row["patient_code"]) ? (string)$row["patient_code"] : "";
+    $deleteStmt = $pdo->prepare("DELETE FROM appointments WHERE {$idCol} = :id");
+    $deleteStmt->execute([":id" => $id]);
+
+    if ($deleteStmt->rowCount() < 1) {
+      http_response_code(404);
+      echo json_encode(["message" => "Appointment not found"]);
+      exit;
+    }
+
+    if ($patientCode !== "") {
+      journal_activity(
+        $pdo,
+        $patientCode,
+        "appointments",
+        "DELETE",
+        "appointments",
+        $id,
+        ["status" => "deleted"]
+      );
+    }
+
+    echo json_encode(["ok" => true, "id" => $id]);
+  } catch (Throwable $e) {
+    http_response_code(500);
+    echo json_encode(["message" => "Failed to delete appointment", "error" => $e->getMessage()]);
+  }
+  exit;
+}
+
 if ($_SERVER["REQUEST_METHOD"] !== "POST") {
   http_response_code(405);
-  echo json_encode(["message" => "Method not allowed. Use GET, POST, or PUT."]);
+  echo json_encode(["message" => "Method not allowed. Use GET, POST, PUT, or DELETE."]);
   exit;
 }
 

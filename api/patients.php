@@ -535,8 +535,11 @@ if ($method === "GET") {
     $notesExpr = column_exists($pdo, "patients", "notes")
       ? "notes"
       : "NULL AS notes";
+    $addressExpr = column_exists($pdo, "patients", "address")
+      ? "address"
+      : "location AS address";
     $stmt = $pdo->query(
-      "SELECT {$idExpr}, patient_code, name, age, gender, mobile, location, status, registered_date, initials, {$notesExpr}
+      "SELECT {$idExpr}, patient_code, name, age, gender, mobile, location, {$addressExpr}, status, registered_date, initials, {$notesExpr}
        FROM patients
        ORDER BY patient_code DESC"
     );

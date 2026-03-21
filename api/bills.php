@@ -209,9 +209,7 @@ if ($method === "GET") {
     $apptCol = column_exists($pdo, $masterTable, "appointment_id")
       ? "appointment_id"
       : (column_exists($pdo, $masterTable, "appt_id") ? "appt_id" : null);
-    $consultantCol = column_exists($pdo, $masterTable, "consultant")
-      ? "consultant"
-      : (column_exists($pdo, $masterTable, "doctor_name") ? "doctor_name" : null);
+    $consultantCol = column_exists($pdo, $masterTable, "consultant") ? "consultant" : null;
     $opdCol = column_exists($pdo, $masterTable, "opd_visit_id")
       ? "opd_visit_id"
       : (column_exists($pdo, $masterTable, "opd_id") ? "opd_id" : null);
@@ -307,9 +305,7 @@ if ($method === "POST" || $method === "PUT") {
     $apptCol = column_exists($pdo, $masterTable, "appointment_id")
       ? "appointment_id"
       : (column_exists($pdo, $masterTable, "appt_id") ? "appt_id" : null);
-    $consultantCol = column_exists($pdo, $masterTable, "consultant")
-      ? "consultant"
-      : (column_exists($pdo, $masterTable, "doctor_name") ? "doctor_name" : null);
+    $consultantCol = column_exists($pdo, $masterTable, "consultant") ? "consultant" : null;
     $opdCol = column_exists($pdo, $masterTable, "opd_visit_id")
       ? "opd_visit_id"
       : (column_exists($pdo, $masterTable, "opd_id") ? "opd_id" : null);
@@ -620,6 +616,60 @@ if ($method === "POST" || $method === "PUT") {
       );
     }
     echo json_encode(["ok" => true, "bill_id" => $billId, "bill_no" => $billNo]);
+    exit;
+  } catch (Throwable $e) {
+    if ($pdo->inTransaction()) {
+      $pdo->rollBack();
+    }
+    http_response_code(500);
+    echo json_encode(["message" => $e->getMessage()]);
+    exit;
+  }
+}
+
+if ($method === "DELETE") {
+  try {
+    $masterTable = "bills_master";
+    $detailTable = "bills_detail";
+    $id = isset($_GET["id"]) ? (int)$_GET["id"] : 0;
+    if ($id <= 0) {
+      http_response_code(400);
+      echo json_encode(["message" => "Missing id"]);
+      exit;
+    }
+
+    $existsStmt = $pdo->prepare("SELECT bill_id, bill_no, patient_code FROM {$masterTable} WHERE bill_id = ? LIMIT 1");
+    $existsStmt->execute([$id]);
+    $existing = $existsStmt->fetch(PDO::FETCH_ASSOC);
+    if (!$existing) {
+      http_response_code(404);
+      echo json_encode(["message" => "Bill not found."]);
+      exit;
+    }
+
+    $billNo = (string)($existing["bill_no"] ?? "");
+    $patientCode = to_nullable_text($existing["patient_code"] ?? null);
+
+    $pdo->beginTransaction();
+    $delDetail = $pdo->prepare("DELETE FROM {$detailTable} WHERE bill_id = ?");
+    $delDetail->execute([$id]);
+    $delMaster = $pdo->prepare("DELETE FROM {$masterTable} WHERE bill_id = ?");
+    $delMaster->execute([$id]);
+    $pdo->commit();
+
+    if ($patientCode !== null) {
+      journal_activity(
+        $pdo,
+        $patientCode,
+        "billing",
+        "DELETE_BILL",
+        $masterTable,
+        (string)$id,
+        ["bill_no" => $billNo]
+      );
+    }
+
+    echo json_encode(["ok" => true, "bill_id" => $id, "bill_no" => $billNo]);
     exit;
   } catch (Throwable $e) {
     if ($pdo->inTransaction()) {

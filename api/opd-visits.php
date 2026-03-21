@@ -267,6 +267,7 @@ function create_bill_for_new_opd_visit($pdo, $patientCode, $opdId, $doctorName, 
   );
   $insertMaster->execute($masterParams);
   $billId = (int)$pdo->lastInsertId();
+  sync_bill_consultant_from_opd($pdo, $billId, $opdId);
 
   $detailCols = ["bill_id", "line_no", "service_id", "service_code", "service_name", "category", "qty", "unit_price", "discount_amount", "line_total", "remarks"];
   $detailVals = [":bill_id", ":line_no", ":service_id", ":service_code", ":service_name", ":category", ":qty", ":unit_price", ":discount_amount", ":line_total", ":remarks"];
@@ -298,6 +299,31 @@ function create_bill_for_new_opd_visit($pdo, $patientCode, $opdId, $doctorName, 
   $insertDetail->execute($detailParams);
 
   return ["bill_id" => $billId, "bill_no" => $billNo];
+}
+
+function sync_bill_consultant_from_opd($pdo, $billId, $opdId) {
+  if (!table_exists($pdo, "bills_master") || !table_exists($pdo, "opd_visits")) return;
+  if ($billId <= 0 || trim((string)$opdId) === "") return;
+  if (!column_exists($pdo, "opd_visits", "doctor_name")) return;
+  $idColumn = opd_id_column($pdo);
+  if ($idColumn === null) return;
+
+  $doctorStmt = $pdo->prepare("SELECT doctor_name FROM opd_visits WHERE {$idColumn} = :opd_id LIMIT 1");
+  $doctorStmt->execute([":opd_id" => $opdId]);
+  $row = $doctorStmt->fetch(PDO::FETCH_ASSOC);
+  $doctor = isset($row["doctor_name"]) ? trim((string)$row["doctor_name"]) : "";
+  if ($doctor === "") return;
+
+  if (column_exists($pdo, "bills_master", "consultant")) {
+    $up = $pdo->prepare("UPDATE bills_master SET consultant = :doctor WHERE bill_id = :bill_id");
+    $up->execute([":doctor" => $doctor, ":bill_id" => $billId]);
+    return;
+  }
+
+  if (column_exists($pdo, "bills_master", "doctor_name")) {
+    $up = $pdo->prepare("UPDATE bills_master SET doctor_name = :doctor WHERE bill_id = :bill_id");
+    $up->execute([":doctor" => $doctor, ":bill_id" => $billId]);
+  }
 }
 
 function delete_bill_for_opd_visit($pdo, $opdId) {
