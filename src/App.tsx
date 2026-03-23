@@ -12,6 +12,7 @@ import Appointments from "./pages/Appointments";
 import Doctors from "./pages/Doctors";
 import Reports from "./pages/Reports";
 import Settings from "./pages/Settings";
+import EhrEmr from "./pages/EhrEmr";
 import OPD from "./pages/OPD";
 import IPD from "./pages/IPD";
 import Pharma from "./pages/Pharma";
@@ -240,6 +241,7 @@ const App = () => {
               <Route path="/discharge" element={<Discharge />} />
               <Route path="/reports" element={<Reports />} />
               <Route path="/settings" element={<Settings />} />
+              <Route path="/ehr-emr" element={<EhrEmr />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
             <MedicalChatbot />

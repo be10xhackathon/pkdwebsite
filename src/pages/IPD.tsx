@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -13,7 +13,7 @@ import { toast } from "@/hooks/use-toast";
 import { isValidTenDigitPhone, toTenDigitPhone } from "@/lib/phone";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import { useNavigate } from "react-router-dom";
-import { nowInIST, todayISOInIST } from "@/lib/datetime";
+import { nowInIST } from "@/lib/datetime";
 const DOCTORS_STORAGE_KEY = "pkd_doctors_v1";
 
 interface PatientLite {
@@ -90,6 +90,7 @@ const emptyForm = {
   diagnosis: "",
   treating_doctor: "",
   location: "General Medicine",
+  admission_date: "",
   expected_discharge: "",
   status: "Admitted",
   notes: "",
@@ -126,35 +127,77 @@ const loadDoctors = (): string[] => {
   }
 };
 
-const isValidIsoDate = (value: string) => {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const [yearText, monthText, dayText] = value.split("-");
-  const year = Number(yearText);
-  const month = Number(monthText);
-  const day = Number(dayText);
-  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
-  const parsed = new Date(Date.UTC(year, month - 1, day));
-  return (
-    parsed.getUTCFullYear() === year &&
-    parsed.getUTCMonth() === month - 1 &&
-    parsed.getUTCDate() === day
-  );
+const formatDateTime12 = (value: Date) => {
+  const yyyy = value.getFullYear();
+  const mm = String(value.getMonth() + 1).padStart(2, "0");
+  const dd = String(value.getDate()).padStart(2, "0");
+  const hour24 = value.getHours();
+  const hour12 = hour24 % 12 || 12;
+  const hh = String(hour12).padStart(2, "0");
+  const mi = String(value.getMinutes()).padStart(2, "0");
+  const ss = String(value.getSeconds()).padStart(2, "0");
+  const ampm = hour24 >= 12 ? "PM" : "AM";
+  return `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss} ${ampm}`;
 };
 
-const plusDaysIso = (days: number) => {
+const parseDateTime = (value: string) => {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const dt12 = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{1,2}):([0-5]\d):([0-5]\d)\s*(AM|PM)$/i);
+  if (dt12) {
+    const year = Number(dt12[1]);
+    const month = Number(dt12[2]);
+    const day = Number(dt12[3]);
+    let hour = Number(dt12[4]);
+    const minute = Number(dt12[5]);
+    const second = Number(dt12[6]);
+    const ampm = dt12[7].toUpperCase();
+    if (hour < 1 || hour > 12) return null;
+    if (ampm === "AM" && hour === 12) hour = 0;
+    if (ampm === "PM" && hour !== 12) hour += 12;
+    const d = new Date(year, month - 1, day, hour, minute, second);
+    if (Number.isNaN(d.getTime())) return null;
+    if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) return null;
+    return d;
+  }
+
+  const dt24 = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})\s+([0-1]\d|2[0-3]):([0-5]\d):([0-5]\d)$/);
+  if (dt24) {
+    const d = new Date(
+      Number(dt24[1]),
+      Number(dt24[2]) - 1,
+      Number(dt24[3]),
+      Number(dt24[4]),
+      Number(dt24[5]),
+      Number(dt24[6])
+    );
+    if (Number.isNaN(d.getTime())) return null;
+    return d;
+  }
+
+  const dateOnly = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (dateOnly) {
+    const d = new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]), 0, 0, 0);
+    if (Number.isNaN(d.getTime())) return null;
+    return d;
+  }
+  return null;
+};
+
+const normalizeDateTime = (value: string | undefined) => {
+  if (!value) return "";
+  const parsed = parseDateTime(String(value));
+  return parsed ? formatDateTime12(parsed) : "";
+};
+
+const isValidDateTime = (value: string) => Boolean(parseDateTime(value));
+
+const nowDateTime12 = () => formatDateTime12(nowInIST());
+
+const plusDaysDateTime12 = (days: number) => {
   const date = nowInIST();
   date.setDate(date.getDate() + days);
-  const yyyy = date.getFullYear();
-  const mm = String(date.getMonth() + 1).padStart(2, "0");
-  const dd = String(date.getDate()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd}`;
-};
-
-const normalizeDate = (value: string | undefined) => {
-  if (!value) return "";
-  const trimmed = String(value).trim();
-  const match = trimmed.match(/^\d{4}-\d{2}-\d{2}/);
-  return match ? match[0] : trimmed;
+  return formatDateTime12(date);
 };
 
 const IPD = () => {
@@ -169,6 +212,7 @@ const IPD = () => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [patientLookup, setPatientLookup] = useState("");
   const [form, setForm] = useState(emptyForm);
+  const patientLookupInputRef = useRef<HTMLInputElement | null>(null);
 
   const patientOptions = useMemo(
     () => patients.filter((p) => p.patientId && p.name).sort((a, b) => a.name.localeCompare(b.name)),
@@ -196,6 +240,39 @@ const IPD = () => {
       );
     });
   };
+
+  useEffect(() => {
+    if (!open || !editingId || patientOptions.length === 0) return;
+
+    // Edit dialog requirement: focus Patient field and select first list item.
+    const first = patientOptions[0];
+    const firstLabel = getPatientOptionLabel(first);
+    setPatientLookup(firstLabel);
+    setForm((f) => ({
+      ...f,
+      patient_code: first.patientCode || first.patientId,
+      patient_id: first.patientId,
+      patient_name: first.name,
+      age: String(first.age),
+      gender: first.gender || "Male",
+      contact: toTenDigitPhone(first.mobile || ""),
+      location: first.location || f.location,
+    }));
+
+    setTimeout(() => {
+      patientLookupInputRef.current?.focus();
+      patientLookupInputRef.current?.select();
+    }, 0);
+  }, [open, editingId, patientOptions]);
+
+  useEffect(() => {
+    if (!open || editingId) return;
+    setForm((f) => ({
+      ...f,
+      admission_date: isValidDateTime(f.admission_date) ? f.admission_date : nowDateTime12(),
+      expected_discharge: isValidDateTime(f.expected_discharge) ? f.expected_discharge : plusDaysDateTime12(2),
+    }));
+  }, [open, editingId]);
 
   useEffect(() => {
     const loadReferenceData = async () => {
@@ -249,8 +326,8 @@ const IPD = () => {
           treating_doctor: r.treating_doctor || "",
           address: (r as any).address || "",
           location: r.location || "",
-          admission_date: normalizeDate(r.admission_date) || todayISOInIST(),
-          expected_discharge: normalizeDate(r.expected_discharge),
+          admission_date: normalizeDateTime(r.admission_date) || nowDateTime12(),
+          expected_discharge: normalizeDateTime(r.expected_discharge),
           status: r.status || "Admitted",
           notes: r.notes || "",
         })) as IPDAdmission[];
@@ -288,8 +365,8 @@ const IPD = () => {
         treating_doctor: r.treating_doctor || "",
         address: (r as any).address || "",
         location: r.location || "",
-        admission_date: normalizeDate(r.admission_date) || todayISOInIST(),
-        expected_discharge: normalizeDate(r.expected_discharge),
+        admission_date: normalizeDateTime(r.admission_date) || nowDateTime12(),
+        expected_discharge: normalizeDateTime(r.expected_discharge),
         status: r.status || "Admitted",
         notes: r.notes || "",
       })) as IPDAdmission[];
@@ -318,6 +395,14 @@ const IPD = () => {
       toast({ title: "Error", description: "Invalid Phone/Mobile No.", variant: "destructive" });
       return;
     }
+    if (!isValidDateTime(form.admission_date)) {
+      toast({ title: "Error", description: "Admission Date must be in yyyy-mm-dd hh:mm:ss AM/PM format.", variant: "destructive" });
+      return;
+    }
+    if (!isValidDateTime(form.expected_discharge)) {
+      toast({ title: "Error", description: "Expected Discharge must be in yyyy-mm-dd hh:mm:ss AM/PM format.", variant: "destructive" });
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -333,9 +418,7 @@ const IPD = () => {
         diagnosis: form.diagnosis.trim(),
         treating_doctor: form.treating_doctor.trim(),
         location: form.location,
-        admission_date: editingId
-          ? admissions.find((a) => a.id === editingId)?.admission_date || todayISOInIST()
-          : todayISOInIST(),
+        admission_date: form.admission_date.trim(),
         expected_discharge: form.expected_discharge || null,
         status: form.status,
         notes: form.notes.trim(),
@@ -357,6 +440,14 @@ const IPD = () => {
     }
   };
 
+  const handleNotesEnterSubmit = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (editingId) return;
+    if (event.key !== "Enter" || event.shiftKey || event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void handleSubmit();
+  };
+
   const openEdit = (a: IPDAdmission) => {
     setEditingId(a.id);
     const matchedPatient = patientOptions.find((p) => p.patientId === a.patient_id);
@@ -373,7 +464,8 @@ const IPD = () => {
       diagnosis: a.diagnosis,
       treating_doctor: a.treating_doctor,
       location: a.location,
-      expected_discharge: normalizeDate(a.expected_discharge),
+      expected_discharge: normalizeDateTime(a.expected_discharge),
+      admission_date: normalizeDateTime(a.admission_date),
       status: a.status,
       notes: a.notes,
     });
@@ -402,7 +494,7 @@ const IPD = () => {
         diagnosis: admission.diagnosis,
         treating_doctor: admission.treating_doctor,
         location: admission.location,
-        expected_discharge: admission.expected_discharge || todayISOInIST(),
+        expected_discharge: admission.expected_discharge || nowDateTime12(),
         status: "Discharged",
         notes: admission.notes,
       });
@@ -471,6 +563,7 @@ const IPD = () => {
               <div className="col-span-2">
                 <Label>Patient (Name - Code) *</Label>
                 <Input
+                  ref={patientLookupInputRef}
                   list="ipd-patient-options"
                   value={patientLookup}
                   onChange={(e) => {
@@ -532,20 +625,40 @@ const IPD = () => {
               </div>
               <div className="col-span-2"><Label>Diagnosis</Label><Input value={form.diagnosis} onChange={(e) => setForm({ ...form, diagnosis: e.target.value })} /></div>
               <div>
-                <Label>Expected Discharge</Label>
+                <Label>Admission Date *</Label>
                 <Input
-                  type="date"
-                  value={form.expected_discharge}
+                  value={form.admission_date}
+                  placeholder="yyyy-mm-dd hh:mm:ss AM/PM"
                   onFocus={() => {
-                    if (!isValidIsoDate(form.expected_discharge)) {
-                      setForm((f) => ({ ...f, expected_discharge: plusDaysIso(2) }));
+                    if (!isValidDateTime(form.admission_date)) {
+                      setForm((f) => ({ ...f, admission_date: nowDateTime12() }));
+                    }
+                  }}
+                  onChange={(e) => setForm({ ...form, admission_date: e.target.value })}
+                />
+              </div>
+              <div>
+                <Label>Expected Discharge *</Label>
+                <Input
+                  value={form.expected_discharge}
+                  placeholder="yyyy-mm-dd hh:mm:ss AM/PM"
+                  onFocus={() => {
+                    if (!isValidDateTime(form.expected_discharge)) {
+                      setForm((f) => ({ ...f, expected_discharge: plusDaysDateTime12(2) }));
                     }
                   }}
                   onChange={(e) => setForm({ ...form, expected_discharge: e.target.value })}
                 />
               </div>
               <div><Label>Status</Label><Select value={form.status} onValueChange={(v) => setForm({ ...form, status: v })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="Admitted">Admitted</SelectItem><SelectItem value="Critical">Critical</SelectItem><SelectItem value="Discharged">Discharged</SelectItem></SelectContent></Select></div>
-              <div className="col-span-2"><Label>Notes</Label><Input value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></div>
+              <div className="col-span-2">
+                <Label>Notes</Label>
+                <Input
+                  value={form.notes}
+                  onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                  onKeyDown={handleNotesEnterSubmit}
+                />
+              </div>
             </div>
             <DialogFooter>
               <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>

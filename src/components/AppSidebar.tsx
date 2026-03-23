@@ -27,9 +27,9 @@ import {
 
 const mainItems = [
   { title: "Dashboard", url: "/", icon: LayoutDashboard },
+  { title: "Doctors", url: "/doctors", icon: Stethoscope },
   { title: "Patients", url: "/patients", icon: Users },
   { title: "Appointments", url: "/appointments", icon: CalendarDays },
-  { title: "Doctors", url: "/doctors", icon: Stethoscope },
   { title: "OPD", url: "/opd", icon: ClipboardPlus },
   { title: "IPD", url: "/ipd", icon: Hotel },
   { title: "Billing", url: "/billing", icon: Receipt },
@@ -38,6 +38,7 @@ const mainItems = [
 const secondaryItems = [
   { title: "Reports", url: "/reports", icon: FileText },
   { title: "Settings", url: "/settings", icon: Settings },
+  { title: "EHR/EMR", url: "/ehr-emr", icon: FileText },
 ];
 
 export function AppSidebar() {

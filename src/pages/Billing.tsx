@@ -93,8 +93,11 @@ type BillMasterRow = {
   bill_date: string;
   round_off?: string | number;
   discount_amount?: string | number;
+  advance_payment?: string | number;
   paid_amount?: string | number;
   payment_mode?: string | null;
+  insurance_provider?: string | null;
+  insurance_claim_no?: string | null;
   notes?: string | null;
   subtotal: string | number;
   total_amount: string | number;
@@ -108,6 +111,9 @@ type LoadIssue = {
   message: string;
 };
 const NEW_BILL_OPTION_VALUE = "__new_bill__";
+const MERCHANT_NAME = "PKD Nursing Home";
+const GPAY_NUMBER = "+909940664464";
+const UPI_VPA = "nithiyanandam.kalimuthu-2@okicici";
 
 const toDateOnly = (value?: string) => {
   if (!value) return "";
@@ -141,7 +147,7 @@ const findService = (services: ServiceRow[], predicate: (s: ServiceRow) => boole
 const normalizeBillType = (value?: string) => {
   const v = String(value || "").trim().toUpperCase();
   if (v === "IPD") return "IPD";
-  if (v === "OTHER" || v === "OTHERS" || v === "GENERAL" || v === "MIXED") return "Other";
+  if (v === "OTHER" || v === "OTHERS" || v === "GENERAL" || v === "MIXED") return "Others";
   return "OPD";
 };
 
@@ -206,8 +212,12 @@ const Billing = () => {
   const [billDate, setBillDate] = useState(todayISOInIST());
   const [billType, setBillType] = useState("OPD");
   const [paymentMode, setPaymentMode] = useState("Cash");
+  const [insuranceProvider, setInsuranceProvider] = useState("");
+  const [insuranceClaimNo, setInsuranceClaimNo] = useState("");
   const [consultantName, setConsultantName] = useState("");
   const [paidAmount, setPaidAmount] = useState("0");
+  const [paymentValue, setPaymentValue] = useState("0.00");
+  const [advanceAmount, setAdvanceAmount] = useState("0");
   const [extraDiscount, setExtraDiscount] = useState("0");
   const [billNotes, setBillNotes] = useState("");
   const [recentlyCreatedBillId, setRecentlyCreatedBillId] = useState<number | null>(null);
@@ -498,17 +508,13 @@ const Billing = () => {
   const totalAmount = useMemo(() => billingLines.reduce((sum, line) => sum + line.amount, 0), [billingLines]);
   const totalPayableInDetails = useMemo(() => {
     const billLevelDiscount = Number(extraDiscount) || 0;
-    return totalAmount - billLevelDiscount;
-  }, [totalAmount, extraDiscount]);
+    const paid = Number(paidAmount) || 0;
+    const advance = Number(advanceAmount) || 0;
+    return Math.max(0, totalAmount - billLevelDiscount - paid - advance);
+  }, [totalAmount, extraDiscount, paidAmount, advanceAmount]);
   const currentBillPayable = useMemo(() => {
-    if (selectedBill) {
-      const total = Number(selectedBill.total_amount || 0) || 0;
-      const discount = Number(selectedBill.discount_amount || 0) || 0;
-      return Math.max(0, total - discount);
-    }
-    const extra = Number(extraDiscount || 0) || 0;
-    return Math.max(0, totalAmount - extra);
-  }, [selectedBill, extraDiscount, totalAmount]);
+    return Math.max(0, Number(paymentValue) || 0);
+  }, [paymentValue]);
 
   const paymentQrText = useMemo(() => {
     if (!selectedPatientCode) return "";
@@ -517,20 +523,37 @@ const Billing = () => {
     const mode = selectedBill?.payment_mode || paymentMode || "Cash";
     const billDateText = toDateOnly(selectedBill?.bill_date) || billDate || todayISOInIST();
     return [
-      "PKD Nursing Home",
+      `Merchant Name: ${MERCHANT_NAME}`,
+      `Merchant Mobile: ${GPAY_NUMBER}`,
       `Bill No: ${billNo}`,
-      `Patient: ${patient}`,
+      `Patient Name: ${patient}`,
       `Patient Code: ${selectedPatientCode}`,
-      `Bill Amount payable to Hospital on 7200516848: ${money(currentBillPayable)}`,
+      `Bill Amount: ${money(currentBillPayable)}`,
       `Payment Mode: ${mode}`,
       `Bill Date: ${billDateText}`,
     ].join("\n");
   }, [selectedBill, selectedPatient, selectedPatientCode, paymentMode, billDate, currentBillPayable]);
 
+  const upiPaymentUri = useMemo(() => {
+    if (!selectedPatientCode || currentBillPayable <= 0) return "";
+    const billNo = (selectedBill?.bill_no || "NEWBILL").trim();
+    const note = `${MERCHANT_NAME} Bill ${billNo}`;
+    const params = new URLSearchParams({
+      pa: UPI_VPA,
+      pn: MERCHANT_NAME,
+      am: currentBillPayable.toFixed(2),
+      cu: "INR",
+      tr: billNo,
+      tn: note,
+      mc: "8011",
+    });
+    return `upi://pay?${params.toString()}`;
+  }, [selectedPatientCode, currentBillPayable, selectedBill?.bill_no]);
+
   const paymentQrUrl = useMemo(() => {
-    if (!paymentQrText) return "";
-    return `https://quickchart.io/qr?text=${encodeURIComponent(paymentQrText)}&size=180`;
-  }, [paymentQrText]);
+    if (!upiPaymentUri) return "";
+    return `https://quickchart.io/qr?text=${encodeURIComponent(upiPaymentUri)}&size=180`;
+  }, [upiPaymentUri]);
 
   const currentPaymentStatus = useMemo(() => {
     const fromBill = (selectedBill?.payment_status || "").trim();
@@ -541,6 +564,14 @@ const Billing = () => {
     if (paid >= totalAmount) return "Paid";
     return "Partially Paid";
   }, [selectedBill?.payment_status, paidAmount, totalAmount]);
+  const isInsuranceMode = String(paymentMode || "").toLowerCase() === "insurance";
+  const isUpiMode = String(paymentMode || "").toLowerCase() === "upi";
+  const paymentAmount = Number(paymentValue) || 0;
+  const showPaymentQr = isUpiMode && paymentAmount > 0 && !!paymentQrUrl;
+
+  useEffect(() => {
+    setPaymentValue((Number(totalPayableInDetails) || 0).toFixed(2));
+  }, [totalPayableInDetails, selectedBillId, selectedPatientCode]);
 
   const onPatientLookupChange = (value: string) => {
     setPatientLookup(value);
@@ -592,8 +623,11 @@ const Billing = () => {
       setBillDate(toDateOnly(selectedBill.bill_date) || todayISOInIST());
       setBillType(normalizeBillType(selectedBill.bill_type));
       setPaymentMode(selectedBill.payment_mode || "Cash");
+      setInsuranceProvider(selectedBill.insurance_provider || "");
+      setInsuranceClaimNo(selectedBill.insurance_claim_no || "");
       setConsultantName(((selectedBill.consultant || "").trim()) || (doctors[0]?.name || ""));
       setPaidAmount(String(Number(selectedBill.paid_amount || 0)));
+      setAdvanceAmount(String(Number(selectedBill.advance_payment || 0)));
       setExtraDiscount(String(Number(selectedBill.discount_amount || 0)));
       setBillNotes(selectedBill.notes || "");
       return;
@@ -602,8 +636,11 @@ const Billing = () => {
     setBillDate(todayISOInIST());
     setBillType("OPD");
     setPaymentMode("Cash");
+    setInsuranceProvider("");
+    setInsuranceClaimNo("");
     setConsultantName(doctors[0]?.name || "");
     setPaidAmount("0");
+    setAdvanceAmount("0");
     setExtraDiscount("0");
     setBillNotes("");
     setHasBillingChanges(false);
@@ -669,6 +706,9 @@ const Billing = () => {
       const ss = String(now.getSeconds()).padStart(2, "0");
       return `${baseDate} ${String(hour12).padStart(2, "0")}:${mm}:${ss} ${ampm}`;
     };
+    const paymentDelta = Math.max(0, Number(paymentValue) || 0);
+    const currentPaidAmount = Math.max(0, Number(selectedBill?.paid_amount ?? paidAmount) || 0);
+    const paidAmountForSave = mode === "update" ? currentPaidAmount + paymentDelta : currentPaidAmount;
 
     const payload = {
       patient_code: selectedPatientCode,
@@ -678,8 +718,12 @@ const Billing = () => {
       bill_date: mode === "create" ? formatBillDateTime12(billDate) : (billDate || null),
       bill_type: normalizeBillType(billType),
       payment_mode: paymentMode || null,
+      insurance_provider: isInsuranceMode ? (insuranceProvider.trim() || null) : null,
+      insurance_claim_no: isInsuranceMode ? (insuranceClaimNo.trim() || null) : null,
       consultant: (consultantName || "Consultant").trim(),
-      paid_amount: Number(paidAmount) || 0,
+      paid_amount: paidAmountForSave,
+      advance_amount: Number(advanceAmount) || 0,
+      advance_payment: Number(advanceAmount) || 0,
       discount_amount: Number(extraDiscount) || 0,
       notes: billNotes || null,
       details: linesToSave.map((line) => ({
@@ -703,7 +747,12 @@ const Billing = () => {
       setSaving(true);
       const creatingFromNewBill = mode === "create" && isNewBillSelected;
       if (mode === "update") {
-        if (totalPayableInDetails <= 0) {
+        const paymentEntry = Number(paymentValue) || 0;
+        const effectiveHasChanges = hasBillingChanges || paymentEntry > 0;
+        if (paymentEntry > 0 && !hasBillingChanges) {
+          setHasBillingChanges(true);
+        }
+        if (totalPayableInDetails < 0) {
           window.alert("Discount Amount cannot be greater than amount payable.");
           setTimeout(() => {
             discountAmountRef.current?.focus();
@@ -711,14 +760,16 @@ const Billing = () => {
           }, 0);
           return { ok: false as const, latestBill: null as BillMasterRow | null };
         }
-        if (!hasBillingChanges) {
+        if (!effectiveHasChanges) {
           window.alert("There's nothing changed in the bill.");
           return { ok: false as const, latestBill: null as BillMasterRow | null };
         }
-        if (hasBillingChanges && !options?.skipDirtyConfirm) {
+        if (effectiveHasChanges && !options?.skipDirtyConfirm) {
           const billLabel = selectedBill?.bill_no || "selected bill";
           const okToUpdate = window.confirm(`Are you sure you want to update ${billLabel}?`);
           if (!okToUpdate) {
+            setHasBillingChanges(false);
+            setPaymentValue((Number(totalPayableInDetails) || 0).toFixed(2));
             return { ok: false as const, latestBill: null as BillMasterRow | null };
           }
         }
@@ -847,9 +898,54 @@ const Billing = () => {
     const patientAddress = selectedPatient?.address || selectedPatient?.location || "-";
     const patientPhone = selectedPatient?.mobile || "-";
     const paymentModeLabel = billForPrint?.payment_mode || paymentMode || "-";
+    const normalizedPrintBillType = normalizeBillType(billForPrint?.bill_type || billType);
+    const printLayoutName = normalizedPrintBillType === "IPD" ? "IPD_BILL_LAYOUT" : "OPD_BILL_LAYOUT";
+    const printBillHeading = normalizedPrintBillType === "IPD" ? "IPD Bill" : "OPD Bill";
     const consultant = (billForPrint?.consultant || consultantName || "—").trim() || "—";
     const discountAmount = Number(billForPrint?.discount_amount ?? extraDiscount ?? 0) || 0;
-    const logoSrc = `${window.location.origin}${import.meta.env.BASE_URL}favicon.png`;
+    const logoSrc = `${window.location.origin}${import.meta.env.BASE_URL}bill-logo.jpeg`;
+    const billNoText = (billForPrint?.bill_no || "—").trim() || "—";
+    const billedByUser =
+      (typeof window !== "undefined" ? ((window as any).LoggedInUser as string | undefined) : undefined) ||
+      (typeof window !== "undefined" ? sessionStorage.getItem("pkd_auth_user") || "" : "") ||
+      "admin";
+
+    const formatDatePart = (raw: string) => {
+      const text = String(raw || "").trim();
+      const m = text.match(/^(\d{4}-\d{2}-\d{2})/);
+      if (m) return m[1];
+      const dt = new Date(text);
+      if (Number.isNaN(dt.getTime())) return "-";
+      const y = dt.getFullYear();
+      const mo = String(dt.getMonth() + 1).padStart(2, "0");
+      const d = String(dt.getDate()).padStart(2, "0");
+      return `${y}-${mo}-${d}`;
+    };
+    const formatTimePart = (raw: string) => {
+      const text = String(raw || "").trim();
+      const m12 = text.match(/(\d{1,2}:\d{2}:\d{2}\s?(?:AM|PM))/i);
+      if (m12) return m12[1].toUpperCase().replace(/\s+/, " ");
+      const m24 = text.match(/(\d{2}):(\d{2}):(\d{2})/);
+      if (m24) {
+        const h24 = Number(m24[1]) || 0;
+        const mm = m24[2];
+        const ss = m24[3];
+        const ampm = h24 >= 12 ? "PM" : "AM";
+        const h12 = ((h24 + 11) % 12) + 1;
+        return `${String(h12).padStart(2, "0")}:${mm}:${ss} ${ampm}`;
+      }
+      const dt = new Date(text);
+      if (Number.isNaN(dt.getTime())) return "-";
+      const h24 = dt.getHours();
+      const ampm = h24 >= 12 ? "PM" : "AM";
+      const hh = String(((h24 + 11) % 12) + 1).padStart(2, "0");
+      const mm = String(dt.getMinutes()).padStart(2, "0");
+      const ss = String(dt.getSeconds()).padStart(2, "0");
+      return `${hh}:${mm}:${ss} ${ampm}`;
+    };
+    const billDateTimeRaw = String(billForPrint?.bill_date || billDate || "");
+    const printDate = formatDatePart(billDateTimeRaw);
+    const printTime = formatTimePart(billDateTimeRaw);
 
     const rows = (billForPrint?.details || []).length
       ? (billForPrint?.details || []).map((d, idx) => {
@@ -901,36 +997,39 @@ const Billing = () => {
       <html>
         <head>
           <meta charset="utf-8" />
+          <meta name="pkd-bill-layout" content="${printLayoutName}" />
           <title></title>
           <style>
-            body { font-family: "Courier New", Courier, monospace; padding: 24px; color: #000; }
+            @page { margin: 8mm; }
+            html, body { margin: 0; padding: 0; }
+            body { font-family: "Courier New", Courier, monospace; padding: 12px; color: #000; }
             .bill-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
             .header-left { display: flex; flex-direction: row; align-items: center; gap: 10px; }
-            .hospital-logo { width: 96px; height: 96px; object-fit: cover; border-radius: 6px; }
+            .hospital-logo { width: 48px; height: 48px; object-fit: cover; border-radius: 6px; }
             .hospital-name { margin: 0; font-size: 20px; line-height: 1.15; text-align: left; color: #0b2c6b; font-weight: 700; font-family: Arial, sans-serif; white-space: pre-line; }
             .hospital-address { margin: 0; font-size: 13px; line-height: 1.4; text-align: right; color: #6b7280; white-space: pre-line; }
             .hospital-address strong { font-weight: 700; }
             .cash-bill { margin: 10px 0 6px; text-align: center; font-family: "Courier New", Courier, monospace; font-size: 18px; font-weight: 700; }
             .header-line { border: 0; border-top: 1px solid #9ca3af; margin: 0 0 14px; }
             .bill-details { margin-bottom: 14px; font-size: 13px; color: #000; }
-            .detail-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; margin-bottom: 5px; }
+            .detail-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; margin-bottom: 1px; }
             .detail-left { flex: 1; text-align: left; }
-            .detail-right { min-width: 240px; text-align: right; }
+            .detail-right { min-width: 280px; text-align: right; }
             .detail-item { display: inline-grid; grid-template-columns: 120px 12px 1fr; align-items: baseline; }
             .detail-item .label { text-align: left; }
             .detail-item .colon { text-align: center; }
             .detail-item .value { text-align: left; }
-            .detail-right .detail-item { grid-template-columns: 108px 10px auto; justify-items: end; white-space: nowrap; }
+            .detail-right .detail-item { grid-template-columns: 112px 12px 120px; justify-content: end; align-items: baseline; white-space: nowrap; }
             .detail-right .detail-item .label { text-align: right; }
-            .detail-right .detail-item .colon { text-align: center; width: 10px; }
-            .detail-right .detail-item .value { text-align: left; min-width: 0; white-space: nowrap; padding-left: 2px; }
+            .detail-right .detail-item .colon { text-align: center; width: 12px; }
+            .detail-right .detail-item .value { text-align: right; min-width: 0; white-space: nowrap; padding-left: 2px; }
             .summary-block { margin: 10px 0 8px; font-size: 13px; color: #000; display: flex; justify-content: flex-end; }
-            .summary-content { width: 420px; }
-            .summary-row { margin-bottom: 4px; }
-            .summary-item { display: grid; grid-template-columns: 170px 12px 1fr; justify-items: end; }
-            .summary-item .label { text-align: right; }
-            .summary-item .colon { text-align: center; width: 12px; }
-            .summary-item .value { text-align: right; min-width: 140px; }
+            .summary-content { width: 380px; }
+            .summary-table { width: 100%; border-collapse: collapse; }
+            .summary-table td { border: 0; padding: 1px 0; font-size: 13px; line-height: 1.25; }
+            .summary-table .label { width: 190px; text-align: right; font-weight: 700; }
+            .summary-table .colon { width: 12px; text-align: center; font-weight: 700; }
+            .summary-table .value { width: 178px; text-align: right; }
             .summary-line { border: 0; border-top: 1px solid #9ca3af; margin: 8px 0; }
             .billed-by { margin-top: 16px; font-size: 13px; color: #000; text-align: right; }
             table { width: 100%; border-collapse: collapse; margin-top: 8px; }
@@ -952,15 +1051,15 @@ Pollachi-642001.
 <strong>Phone:</strong> 04259-226848
 <strong>Mobile:</strong> 72005-16848</div>
           </div>
-          <div class="cash-bill">Cash Bill</div>
+          <div class="cash-bill">${printBillHeading}</div>
           <hr class="header-line" />
           <div class="bill-details">
             <div class="detail-row">
               <div class="detail-left">
                 <span class="detail-item">
-                  <span class="label"><strong>Patient Name</strong></span>
+                  <span class="label"><strong>Bill No.</strong></span>
                   <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(patientName)}</span>
+                  <span class="value">${escapeHtml(billNoText)}</span>
                 </span>
               </div>
               <div class="detail-right">
@@ -974,9 +1073,41 @@ Pollachi-642001.
             <div class="detail-row">
               <div class="detail-left">
                 <span class="detail-item">
-                  <span class="label"><strong>Address</strong></span>
+                  <span class="label"><strong>Patient Name</strong></span>
                   <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(patientAddress)}</span>
+                  <span class="value">${escapeHtml(patientName)}</span>
+                </span>
+              </div>
+              <div class="detail-right">
+                <span class="detail-item">
+                  <span class="label"><strong>Date</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(printDate)}</span>
+                </span>
+              </div>
+            </div>
+            <div class="detail-row">
+              <div class="detail-left">
+                <span class="detail-item">
+                  <span class="label"><strong>Phone</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(patientPhone)}</span>
+                </span>
+              </div>
+              <div class="detail-right">
+                <span class="detail-item">
+                  <span class="label"><strong>Time</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(printTime)}</span>
+                </span>
+              </div>
+            </div>
+            <div class="detail-row">
+              <div class="detail-left">
+                <span class="detail-item">
+                  <span class="label"><strong>Consultant</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(consultant)}</span>
                 </span>
               </div>
               <div class="detail-right">
@@ -990,19 +1121,9 @@ Pollachi-642001.
             <div class="detail-row">
               <div class="detail-left">
                 <span class="detail-item">
-                  <span class="label"><strong>Phone</strong></span>
+                  <span class="label"><strong>Address</strong></span>
                   <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(patientPhone)}</span>
-                </span>
-              </div>
-              <div class="detail-right"></div>
-            </div>
-            <div class="detail-row">
-              <div class="detail-left">
-                <span class="detail-item">
-                  <span class="label"><strong>Consultant</strong></span>
-                  <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(consultant)}</span>
+                  <span class="value">${escapeHtml(patientAddress)}</span>
                 </span>
               </div>
               <div class="detail-right"></div>
@@ -1021,49 +1142,41 @@ Pollachi-642001.
             </thead>
             <tbody>${rowsHtml}</tbody>
           </table>
-          <hr class="summary-line" />
           <div class="summary-block">
             <div class="summary-content">
-              <div class="summary-row">
-                <span class="summary-item">
-                  <span class="label"><strong>Total Amount</strong></span>
-                  <span class="colon"><strong>:</strong></span>
-                  <span class="value">${money(subtotalAmount)}</span>
-                </span>
-              </div>
-              <div class="summary-row">
-                <span class="summary-item">
-                  <span class="label"><strong>Discount Amount</strong></span>
-                  <span class="colon"><strong>:</strong></span>
-                  <span class="value">${money(discountAmount)}</span>
-                </span>
-              </div>
-              <div class="summary-row">
-                <span class="summary-item">
-                  <span class="label"><strong>Net Amount</strong></span>
-                  <span class="colon"><strong>:</strong></span>
-                  <span class="value">${money(netAmount)}</span>
-                </span>
-              </div>
-              <div class="summary-row">
-                <span class="summary-item">
-                  <span class="label"><strong>Amount Paid</strong></span>
-                  <span class="colon"><strong>:</strong></span>
-                  <span class="value">${money(amountPaidValue)}</span>
-                </span>
-              </div>
-              <div class="summary-row">
-                <span class="summary-item">
-                  <span class="label"><strong>Balance to be Paid</strong></span>
-                  <span class="colon"><strong>:</strong></span>
-                  <span class="value">${money(balanceAmountValue)}</span>
-                </span>
-              </div>
+              <table class="summary-table">
+                <tbody>
+                  <tr>
+                    <td class="label">Total Amount</td>
+                    <td class="colon">:</td>
+                    <td class="value">${money(subtotalAmount)}</td>
+                  </tr>
+                  <tr>
+                    <td class="label">Discount Amount</td>
+                    <td class="colon">:</td>
+                    <td class="value">${money(discountAmount)}</td>
+                  </tr>
+                  <tr>
+                    <td class="label">Net Amount</td>
+                    <td class="colon">:</td>
+                    <td class="value">${money(netAmount)}</td>
+                  </tr>
+                  <tr>
+                    <td class="label">Amount Paid</td>
+                    <td class="colon">:</td>
+                    <td class="value">${money(amountPaidValue)}</td>
+                  </tr>
+                  <tr>
+                    <td class="label">Balance to be Paid</td>
+                    <td class="colon">:</td>
+                    <td class="value">${money(balanceAmountValue)}</td>
+                  </tr>
+                </tbody>
+              </table>
             </div>
           </div>
           <hr class="summary-line" />
-          <div class="billed-by"><br/><br/><strong>Billed By:</strong> Leela</div>
-          <script>window.onload = function () { window.print(); };</script>
+          <div class="billed-by"><br/><br/><strong>Billed By:</strong> ${escapeHtml(billedByUser)}</div>
         </body>
       </html>
     `;
@@ -1088,26 +1201,63 @@ Pollachi-642001.
     doc.write(html);
     doc.close();
 
-    setTimeout(() => {
+    const originalTitle = document.title;
+    const doPrint = () => {
+      document.title = " ";
+      if (iframe.contentWindow?.document) {
+        iframe.contentWindow.document.title = " ";
+      }
       iframe.contentWindow?.focus();
       iframe.contentWindow?.print();
       setTimeout(() => {
+        document.title = originalTitle;
         if (document.body.contains(iframe)) {
           document.body.removeChild(iframe);
         }
       }, 1000);
-    }, 150);
+    };
+
+    const images = Array.from(doc.images || []);
+    if (!images.length) {
+      setTimeout(doPrint, 150);
+      return;
+    }
+
+    let pending = images.filter((img) => !img.complete).length;
+    if (pending === 0) {
+      setTimeout(doPrint, 150);
+      return;
+    }
+
+    const done = () => {
+      pending -= 1;
+      if (pending <= 0) {
+        setTimeout(doPrint, 100);
+      }
+    };
+
+    images.forEach((img) => {
+      if (img.complete) return;
+      img.addEventListener("load", done, { once: true });
+      img.addEventListener("error", done, { once: true });
+    });
+
+    // Fallback: print even if image events don't fire.
+    setTimeout(() => {
+      if (pending > 0) {
+        doPrint();
+      }
+    }, 1500);
   };
 
   const handlePrintBill = async () => {
     if (hasBillingChanges && canUpdateBill) {
       const saveAndPrint = window.confirm("Do you want to save the changes and print bill?");
-      if (saveAndPrint) {
-        const updated = await saveOrUpdateBill("update", { skipDirtyConfirm: true });
-        if (!updated.ok) return;
-        printBill(updated.latestBill);
-        return;
-      }
+      if (!saveAndPrint) return;
+      const updated = await saveOrUpdateBill("update", { skipDirtyConfirm: true });
+      if (!updated.ok) return;
+      printBill(updated.latestBill);
+      return;
     }
     printBill();
   };
@@ -1254,10 +1404,11 @@ Pollachi-642001.
               <p><span className="text-muted-foreground">Age/Gender:</span> {selectedPatient ? `${selectedPatient.age} / ${selectedPatient.gender}` : "—"}</p>
               <p><span className="text-muted-foreground">Mobile:</span> {selectedPatient?.mobile || "—"}</p>
               <p><span className="text-muted-foreground">Address:</span> {selectedPatient?.address || "—"}</p>
+              <p><span className="text-muted-foreground">GPay:</span> {GPAY_NUMBER}</p>
               </div>
-              {paymentQrUrl ? (
+              {showPaymentQr ? (
                 <div className="rounded-md border p-2 w-fit justify-self-start md:justify-self-end">
-                  <p className="text-xs text-muted-foreground mb-2">Payment QR (Selected Bill)</p>
+                  <p className="text-xs text-muted-foreground mb-2">UPI Payment QR (Scan & Pay)</p>
                   <img src={paymentQrUrl} alt="Payment QR Code" width={180} height={180} />
                 </div>
               ) : null}
@@ -1311,7 +1462,6 @@ Pollachi-642001.
                 >
                   <option value="OPD">OPD</option>
                   <option value="IPD">IPD</option>
-                  <option value="Other">Other</option>
                   <option value="Others">Others</option>
                 </select>
               </div>
@@ -1335,6 +1485,38 @@ Pollachi-642001.
                 </select>
               </div>
               <div className="space-y-1">
+                <Label>Insurance Provider</Label>
+                <p className="text-xs text-muted-foreground">Mapped to bills_master.insurance_provider.</p>
+                <Input
+                  value={insuranceProvider}
+                  onChange={(e) => {
+                    setInsuranceProvider(e.target.value);
+                    setHasBillingChanges(true);
+                  }}
+                  onFocus={selectAllOnFocus}
+                  placeholder="Insurance Provider"
+                  aria-label="Insurance Provider"
+                  disabled={!isInsuranceMode}
+                  className={!isInsuranceMode ? "bg-muted" : ""}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label>Claim No.</Label>
+                <p className="text-xs text-muted-foreground">Mapped to bills_master.insurance_claim_no.</p>
+                <Input
+                  value={insuranceClaimNo}
+                  onChange={(e) => {
+                    setInsuranceClaimNo(e.target.value);
+                    setHasBillingChanges(true);
+                  }}
+                  onFocus={selectAllOnFocus}
+                  placeholder="Claim No."
+                  aria-label="Insurance Claim Number"
+                  disabled={!isInsuranceMode}
+                  className={!isInsuranceMode ? "bg-muted" : ""}
+                />
+              </div>
+              <div className="space-y-1">
                 <Label>Consultant</Label>
                 <p className="text-xs text-muted-foreground">Consulting doctor for this billing transaction.</p>
                 <Input
@@ -1350,20 +1532,35 @@ Pollachi-642001.
                 />
               </div>
               <div className="space-y-1">
-                <Label>Paid Amount</Label>
+                <Label>Amount Paid</Label>
                 <p className="text-xs text-muted-foreground">Amount already paid by patient.</p>
                 <Input
                   type="number"
                   min="0"
                   step="0.01"
                   value={paidAmount}
+                  readOnly
+                  disabled
+                  className="bg-muted"
+                  placeholder="Amount Paid"
+                  aria-label="Amount Paid"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label>Advance Amount</Label>
+                <p className="text-xs text-muted-foreground">Mapped to bills_master.advance_payment.</p>
+                <Input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={advanceAmount}
                   onChange={(e) => {
-                    setPaidAmount(e.target.value);
+                    setAdvanceAmount(e.target.value);
                     setHasBillingChanges(true);
                   }}
                   onFocus={selectAllOnFocus}
-                  placeholder="Paid Amount"
-                  aria-label="Paid Amount"
+                  placeholder="Advance Amount"
+                  aria-label="Advance Amount"
                 />
               </div>
               <div className="space-y-1">
@@ -1381,7 +1578,9 @@ Pollachi-642001.
                   }}
                   onBlur={() => {
                     const discount = Number(extraDiscount) || 0;
-                    if (totalAmount - discount < 0) {
+                    const advance = Number(advanceAmount) || 0;
+                    const paid = Number(paidAmount) || 0;
+                    if (totalAmount - discount - advance - paid < 0) {
                       window.alert("Discount Amount cannot be greater than total payable amount.");
                       setTimeout(() => {
                         discountAmountRef.current?.focus();
@@ -1545,12 +1744,42 @@ Pollachi-642001.
                 </TableBody>
                 <TableFooter>
                   <TableRow>
+                    <TableCell colSpan={7} className="font-semibold">Total Amount</TableCell>
+                    <TableCell className="text-right font-semibold">{money(totalAmount)}</TableCell>
+                  </TableRow>
+                  <TableRow>
                     <TableCell colSpan={7} className="font-semibold">Total Payable</TableCell>
                     <TableCell className="text-right font-semibold">{money(totalPayableInDetails)}</TableCell>
                   </TableRow>
                 </TableFooter>
               </Table>
             )}
+            <div className="mt-3 flex justify-end">
+              <div className="flex items-center gap-2">
+                <Label className="mb-0 whitespace-nowrap">Payment</Label>
+                <Input
+                  type="text"
+                  value={paymentValue}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    if (raw.trim() === "") {
+                      setPaymentValue("");
+                      setHasBillingChanges(true);
+                      return;
+                    }
+                    const parsed = Number(raw);
+                    if (!Number.isFinite(parsed)) return;
+                    const maxPayable = Math.max(0, Number(totalPayableInDetails) || 0);
+                    const clamped = Math.min(Math.max(0, parsed), maxPayable);
+                    setPaymentValue(parsed > maxPayable ? maxPayable.toFixed(2) : String(clamped));
+                    setHasBillingChanges(true);
+                  }}
+                  onFocus={selectAllOnFocus}
+                  aria-label="Payment"
+                  className="h-9 w-40"
+                />
+              </div>
+            </div>
             <div className="mt-3 flex items-center justify-between gap-3">
               <Button type="button" variant="outline" onClick={addDetailRow} disabled={!canAddDetailRow} title="Alt+A">
                 + Add Detail Row

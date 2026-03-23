@@ -1,6 +1,7 @@
 $ErrorActionPreference = "Stop"
 
 $source = "D:\LocalGIT\pkdnursing\dist"
+$apiSource = "D:\LocalGIT\pkdnursing\api"
 $destination = "D:\LocalGIT\pkdnursinghome\pkdnursing"
 
 if (-not (Test-Path $source)) {
@@ -14,4 +15,10 @@ if (Test-Path $destination) {
 New-Item -ItemType Directory -Path $destination | Out-Null
 Copy-Item -Path (Join-Path $source "*") -Destination $destination -Recurse -Force
 
-Write-Host "Synced build from $source to $destination"
+if (Test-Path $apiSource) {
+  $apiDestination = Join-Path $destination "api"
+  New-Item -ItemType Directory -Path $apiDestination -Force | Out-Null
+  Copy-Item -Path (Join-Path $apiSource "*") -Destination $apiDestination -Recurse -Force
+}
+
+Write-Host "Synced build and API from $source to $destination"

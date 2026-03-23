@@ -42,6 +42,201 @@ function next_ipd_id(PDO $pdo): string {
   return "IPD-" . $next;
 }
 
+function bill_master_ipd_link_column(PDO $pdo): ?string {
+  if (!table_exists($pdo, "bills_master")) return null;
+  if (has_column($pdo, "bills_master", "ipd_admission_id")) return "ipd_admission_id";
+  if (has_column($pdo, "bills_master", "ipd_id")) return "ipd_id";
+  return null;
+}
+
+function bill_master_consultant_column(PDO $pdo): ?string {
+  if (!table_exists($pdo, "bills_master")) return null;
+  if (has_column($pdo, "bills_master", "consultant")) return "consultant";
+  if (has_column($pdo, "bills_master", "doctor_name")) return "doctor_name";
+  return null;
+}
+
+function next_bill_no(PDO $pdo): string {
+  $prefix = "PKD/" . date("Ym") . "/";
+  $seqStmt = $pdo->query(
+    "SELECT COALESCE(MAX(CAST(SUBSTRING(bill_no, " . (strlen("PKD/YYYYMM/") + 1) . ") AS UNSIGNED)), 1000) + 1 AS next_seq
+     FROM bills_master
+     WHERE bill_no LIKE CONCAT(" . $pdo->quote($prefix) . ", '%')"
+  );
+  $nextSeq = (int)($seqStmt->fetch(PDO::FETCH_ASSOC)["next_seq"] ?? 1001);
+  return $prefix . str_pad((string)$nextSeq, 4, "0", STR_PAD_LEFT);
+}
+
+function fetch_service_s002(PDO $pdo): array {
+  if (!table_exists($pdo, "services")) {
+    throw new RuntimeException("services table not found.");
+  }
+  $stmt = $pdo->prepare(
+    "SELECT
+      service_id,
+      service_code,
+      service_name,
+      " . (has_column($pdo, "services", "category") ? "category" : "NULL") . " AS category,
+      " . (has_column($pdo, "services", "fee_amount") ? "fee_amount" : "0") . " AS fee_amount,
+      " . (has_column($pdo, "services", "GST") ? "GST" : "0") . " AS gst
+     FROM services
+     WHERE service_code = 'SRV-002'
+     LIMIT 1"
+  );
+  $stmt->execute();
+  $row = $stmt->fetch(PDO::FETCH_ASSOC);
+  if (!$row) {
+    throw new RuntimeException("Service SRV-002 not found in services table.");
+  }
+  return [
+    "service_id" => (int)($row["service_id"] ?? 0),
+    "service_code" => (string)($row["service_code"] ?? "SRV-002"),
+    "service_name" => (string)($row["service_name"] ?? "General Physician Consultation"),
+    "category" => isset($row["category"]) ? (string)$row["category"] : "Consultation",
+    "fee_amount" => (float)($row["fee_amount"] ?? 0),
+    "gst" => (float)($row["gst"] ?? 0),
+  ];
+}
+
+function create_bill_for_new_ipd_admission(
+  PDO $pdo,
+  string $patientCode,
+  string $ipdId,
+  string $doctorName,
+  ?string $admissionDate
+): array {
+  if (!table_exists($pdo, "bills_master") || !table_exists($pdo, "bills_detail")) {
+    throw new RuntimeException("bills_master or bills_detail table not found.");
+  }
+
+  $service = fetch_service_s002($pdo);
+  $qty = 1.0;
+  $unitPrice = max(0.0, (float)$service["fee_amount"]);
+  $taxPercent = max(0.0, (float)$service["gst"]);
+  $subtotal = $qty * $unitPrice;
+  $discountAmount = 0.0;
+  $taxableAmount = $subtotal - $discountAmount;
+  $taxAmount = ($taxableAmount * $taxPercent) / 100.0;
+  $totalAmount = $taxableAmount + $taxAmount;
+  $balanceAmount = $totalAmount;
+  $billNo = next_bill_no($pdo);
+
+  $billDate = date("Y-m-d H:i:s");
+  $aDate = trim((string)($admissionDate ?? ""));
+  if ($aDate !== "") {
+    $normalizedAdmission = normalize_date($aDate);
+    if ($normalizedAdmission !== null) {
+      $billDate = $normalizedAdmission;
+    } else {
+      $ts = strtotime($aDate);
+      if ($ts !== false) $billDate = date("Y-m-d H:i:s", $ts);
+    }
+  }
+
+  $masterCols = [
+    "bill_no", "patient_code", "bill_date", "bill_type",
+    "subtotal", "discount_amount", "taxable_amount", "tax_amount", "round_off",
+    "total_amount", "paid_amount", "balance_amount", "payment_status", "payment_mode", "notes"
+  ];
+  $masterVals = [
+    ":bill_no", ":patient_code", ":bill_date", ":bill_type",
+    ":subtotal", ":discount_amount", ":taxable_amount", ":tax_amount", ":round_off",
+    ":total_amount", ":paid_amount", ":balance_amount", ":payment_status", ":payment_mode", ":notes"
+  ];
+  $masterParams = [
+    ":bill_no" => $billNo,
+    ":patient_code" => $patientCode,
+    ":bill_date" => $billDate,
+    ":bill_type" => "IPD",
+    ":subtotal" => $subtotal,
+    ":discount_amount" => $discountAmount,
+    ":taxable_amount" => $taxableAmount,
+    ":tax_amount" => $taxAmount,
+    ":round_off" => 0,
+    ":total_amount" => $totalAmount,
+    ":paid_amount" => 0,
+    ":balance_amount" => $balanceAmount,
+    ":payment_status" => "Unpaid",
+    ":payment_mode" => "Cash",
+    ":notes" => "Auto-created from IPD admission",
+  ];
+
+  $consultantCol = bill_master_consultant_column($pdo);
+  if ($consultantCol !== null) {
+    $masterCols[] = $consultantCol;
+    $masterVals[] = ":consultant";
+    $masterParams[":consultant"] = trim((string)$doctorName);
+  }
+  $ipdLinkCol = bill_master_ipd_link_column($pdo);
+  if ($ipdLinkCol !== null) {
+    $masterCols[] = $ipdLinkCol;
+    $masterVals[] = ":ipd_link";
+    $masterParams[":ipd_link"] = $ipdId;
+  }
+
+  $insertMaster = $pdo->prepare(
+    "INSERT INTO bills_master (" . implode(", ", $masterCols) . ")
+     VALUES (" . implode(", ", $masterVals) . ")"
+  );
+  $insertMaster->execute($masterParams);
+  $billId = (int)$pdo->lastInsertId();
+
+  $detailCols = ["bill_id", "line_no", "service_id", "service_code", "service_name", "category", "qty", "unit_price", "discount_amount", "line_total", "remarks"];
+  $detailVals = [":bill_id", ":line_no", ":service_id", ":service_code", ":service_name", ":category", ":qty", ":unit_price", ":discount_amount", ":line_total", ":remarks"];
+  $detailParams = [
+    ":bill_id" => $billId,
+    ":line_no" => 1,
+    ":service_id" => (int)$service["service_id"],
+    ":service_code" => (string)$service["service_code"],
+    ":service_name" => (string)$service["service_name"],
+    ":category" => (string)$service["category"],
+    ":qty" => $qty,
+    ":unit_price" => $unitPrice,
+    ":discount_amount" => $discountAmount,
+    ":line_total" => $totalAmount,
+    ":remarks" => "Auto-created from IPD admission {$ipdId}",
+  ];
+
+  if (has_column($pdo, "bills_detail", "discount_percent")) { $detailCols[] = "discount_percent"; $detailVals[] = ":discount_percent"; $detailParams[":discount_percent"] = 0; }
+  if (has_column($pdo, "bills_detail", "tax_percent")) { $detailCols[] = "tax_percent"; $detailVals[] = ":tax_percent"; $detailParams[":tax_percent"] = $taxPercent; }
+  if (has_column($pdo, "bills_detail", "tax_amount")) { $detailCols[] = "tax_amount"; $detailVals[] = ":tax_amount"; $detailParams[":tax_amount"] = $taxAmount; }
+  if (has_column($pdo, "bills_detail", "GST")) { $detailCols[] = "GST"; $detailVals[] = ":gst"; $detailParams[":gst"] = $taxPercent; }
+  if (has_column($pdo, "bills_detail", "item_status")) { $detailCols[] = "item_status"; $detailVals[] = ":item_status"; $detailParams[":item_status"] = "Active"; }
+  if (has_column($pdo, "bills_detail", "performed_at")) { $detailCols[] = "performed_at"; $detailVals[] = ":performed_at"; $detailParams[":performed_at"] = $billDate; }
+
+  $insertDetail = $pdo->prepare(
+    "INSERT INTO bills_detail (" . implode(", ", $detailCols) . ")
+     VALUES (" . implode(", ", $detailVals) . ")"
+  );
+  $insertDetail->execute($detailParams);
+
+  return ["bill_id" => $billId, "bill_no" => $billNo];
+}
+
+function delete_bill_for_ipd_admission(PDO $pdo, string $ipdId): void {
+  if (!table_exists($pdo, "bills_master") || !table_exists($pdo, "bills_detail")) return;
+  $ipdLinkCol = bill_master_ipd_link_column($pdo);
+  if ($ipdLinkCol === null) return;
+
+  $billIdsStmt = $pdo->prepare("SELECT bill_id FROM bills_master WHERE {$ipdLinkCol} = :ipd_id");
+  $billIdsStmt->execute([":ipd_id" => $ipdId]);
+  $rows = $billIdsStmt->fetchAll(PDO::FETCH_ASSOC);
+  if (!$rows || count($rows) === 0) return;
+
+  $billIds = [];
+  foreach ($rows as $r) {
+    $id = (int)($r["bill_id"] ?? 0);
+    if ($id > 0) $billIds[] = $id;
+  }
+  if (count($billIds) === 0) return;
+
+  $placeholders = implode(", ", array_fill(0, count($billIds), "?"));
+  $delDetails = $pdo->prepare("DELETE FROM bills_detail WHERE bill_id IN ({$placeholders})");
+  $delDetails->execute($billIds);
+  $delMaster = $pdo->prepare("DELETE FROM bills_master WHERE bill_id IN ({$placeholders})");
+  $delMaster->execute($billIds);
+}
+
 function update_fk_references(PDO $pdo, string $parentTable, string $parentColumn, string $oldValue, string $newValue): void {
   $stmt = $pdo->prepare(
     "SELECT TABLE_NAME, COLUMN_NAME
@@ -154,7 +349,22 @@ function normalize_date(?string $value): ?string {
   if ($value === null) return null;
   $trimmed = trim((string)$value);
   if ($trimmed === "") return null;
-  if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $trimmed)) return $trimmed;
+
+  if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $trimmed)) {
+    $dt = DateTime::createFromFormat("Y-m-d H:i:s", $trimmed . " 00:00:00");
+    return $dt ? $dt->format("Y-m-d H:i:s") : null;
+  }
+
+  $dt24 = DateTime::createFromFormat("Y-m-d H:i:s", $trimmed);
+  if ($dt24 !== false) {
+    return $dt24->format("Y-m-d H:i:s");
+  }
+
+  $dt12 = DateTime::createFromFormat("Y-m-d h:i:s A", strtoupper($trimmed));
+  if ($dt12 !== false) {
+    return $dt12->format("Y-m-d H:i:s");
+  }
+
   return null;
 }
 
@@ -397,6 +607,23 @@ if ($method === "POST") {
     ensure_ipd_schema($pdo);
     $body = read_json_body();
 
+    // Required inputs for Admit Patient flow.
+    $requiredInputMap = [
+      "patient_code" => isset($body["patient_code"]) ? trim((string)$body["patient_code"]) : "",
+      "treating_doctor" => isset($body["treating_doctor"]) ? trim((string)$body["treating_doctor"]) : "",
+      "ward" => isset($body["ward"]) ? trim((string)$body["ward"]) : "",
+      "bed_number" => isset($body["bed_number"]) ? trim((string)$body["bed_number"]) : "",
+      "admission_date" => isset($body["admission_date"]) ? trim((string)$body["admission_date"]) : "",
+      "expected_discharge" => isset($body["expected_discharge"]) ? trim((string)$body["expected_discharge"]) : "",
+    ];
+    foreach ($requiredInputMap as $field => $value) {
+      if ($value === "") {
+        http_response_code(400);
+        echo json_encode(["message" => "Missing field: {$field}"]);
+        exit;
+      }
+    }
+
     $resolved = resolve_patient(
       $pdo,
       isset($body["patient_code"]) ? (string)$body["patient_code"] : null,
@@ -467,7 +694,7 @@ if ($method === "POST") {
       add_insert_col($columns, $params, "contact", $contact);
     }
     if (has_column($pdo, "ipd_admissions", "ward")) {
-      add_insert_col($columns, $params, "ward", trim((string)($body["ward"] ?? "General")));
+      add_insert_col($columns, $params, "ward", trim((string)($body["ward"] ?? "")));
     }
     if (has_column($pdo, "ipd_admissions", "bed_number")) {
       add_insert_col($columns, $params, "bed_number", isset($body["bed_number"]) ? trim((string)$body["bed_number"]) : null);
@@ -483,7 +710,7 @@ if ($method === "POST") {
       add_insert_col($columns, $params, "location", $location);
     }
     if (has_column($pdo, "ipd_admissions", "admission_date")) {
-      add_insert_col($columns, $params, "admission_date", normalize_date((string)($body["admission_date"] ?? "")) ?? date("Y-m-d"));
+      add_insert_col($columns, $params, "admission_date", normalize_date((string)($body["admission_date"] ?? "")) ?? date("Y-m-d H:i:s"));
     }
     if (has_column($pdo, "ipd_admissions", "expected_discharge")) {
       add_insert_col($columns, $params, "expected_discharge", normalize_date((string)($body["expected_discharge"] ?? "")));
@@ -500,11 +727,21 @@ if ($method === "POST") {
     }
 
     $placeholders = array_map(static fn ($col) => ":" . $col, $columns);
+    $pdo->beginTransaction();
     $stmt = $pdo->prepare(
       "INSERT INTO ipd_admissions (" . implode(", ", $columns) . ")
        VALUES (" . implode(", ", $placeholders) . ")"
     );
     $stmt->execute($params);
+
+    $bill = create_bill_for_new_ipd_admission(
+      $pdo,
+      (string)$resolved["patient_code"],
+      $id,
+      trim((string)($body["treating_doctor"] ?? "")),
+      isset($params[":admission_date"]) ? (string)$params[":admission_date"] : null
+    );
+    $pdo->commit();
 
     $journalRefId = $id;
     journal_activity(
@@ -521,9 +758,12 @@ if ($method === "POST") {
       ]
     );
 
-    echo json_encode(["ok" => true, "id" => $id]);
+    echo json_encode(["ok" => true, "id" => $id, "bill" => $bill]);
     exit;
   } catch (Throwable $e) {
+    if ($pdo->inTransaction()) {
+      $pdo->rollBack();
+    }
     http_response_code(500);
     echo json_encode(["message" => "Failed to save IPD admission", "error" => $e->getMessage()]);
     exit;
@@ -677,8 +917,11 @@ if ($method === "DELETE") {
       $patientCode = $existing["patient_code"] ?? null;
     }
 
+    $pdo->beginTransaction();
+    delete_bill_for_ipd_admission($pdo, $id);
     $stmt = $pdo->prepare("DELETE FROM ipd_admissions WHERE {$idColumn} = :id");
     $stmt->execute([":id" => $id]);
+    $pdo->commit();
 
     journal_activity(
       $pdo,
@@ -692,6 +935,9 @@ if ($method === "DELETE") {
     echo json_encode(["ok" => true, "id" => $id]);
     exit;
   } catch (Throwable $e) {
+    if ($pdo->inTransaction()) {
+      $pdo->rollBack();
+    }
     http_response_code(500);
     echo json_encode(["message" => "Failed to delete IPD admission", "error" => $e->getMessage()]);
     exit;

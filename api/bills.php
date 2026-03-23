@@ -216,6 +216,9 @@ if ($method === "GET") {
     $ipdCol = column_exists($pdo, $masterTable, "ipd_admission_id")
       ? "ipd_admission_id"
       : (column_exists($pdo, $masterTable, "ipd_id") ? "ipd_id" : null);
+    $advanceCol = column_exists($pdo, $masterTable, "advance_amount")
+      ? "advance_amount"
+      : (column_exists($pdo, $masterTable, "advance_payment") ? "advance_payment" : null);
 
     $patientCode = isset($_GET["patient_code"]) ? trim((string)$_GET["patient_code"]) : "";
     $billId = isset($_GET["bill_id"]) ? (int)$_GET["bill_id"] : 0;
@@ -241,6 +244,7 @@ if ($method === "GET") {
         " . ($ipdCol ? "bm.{$ipdCol} AS ipd_admission_id" : "NULL AS ipd_admission_id") . ",
         bm.bill_date, bm.bill_type, bm.subtotal, bm.discount_amount, bm.taxable_amount, bm.tax_amount, bm.round_off,
         bm.total_amount, bm.paid_amount, bm.balance_amount, bm.payment_status, bm.payment_mode,
+        " . ($advanceCol ? "bm.{$advanceCol} AS advance_payment" : "0 AS advance_payment") . ",
         bm.insurance_provider, bm.insurance_claim_no, bm.notes, bm.created_at, bm.updated_at,
         p.name AS patient_name
        FROM {$masterTable} bm
@@ -312,6 +316,9 @@ if ($method === "POST" || $method === "PUT") {
     $ipdCol = column_exists($pdo, $masterTable, "ipd_admission_id")
       ? "ipd_admission_id"
       : (column_exists($pdo, $masterTable, "ipd_id") ? "ipd_id" : null);
+    $advanceCol = column_exists($pdo, $masterTable, "advance_amount")
+      ? "advance_amount"
+      : (column_exists($pdo, $masterTable, "advance_payment") ? "advance_payment" : null);
 
     $idFromQuery = isset($_GET["id"]) ? (int)$_GET["id"] : 0;
     if ($method === "PUT" && $idFromQuery <= 0) {
@@ -369,7 +376,9 @@ if ($method === "POST" || $method === "PUT") {
     $roundOff = to_number($body["round_off"] ?? null, 0);
     $totalAmount = $taxableAmount + $taxAmount + $roundOff;
     $paidAmount = max(0.0, to_number($body["paid_amount"] ?? null, 0));
-    $balanceAmount = $totalAmount - $paidAmount;
+    $advanceRaw = $body["advance_amount"] ?? ($body["advance_payment"] ?? null);
+    $advancePayment = max(0.0, to_number($advanceRaw, 0));
+    $balanceAmount = $totalAmount - $paidAmount - $advancePayment;
     $paymentStatus = to_nullable_text($body["payment_status"] ?? null);
     if (!$paymentStatus) {
       $paymentStatus = $balanceAmount <= 0 ? "Paid" : ($paidAmount > 0 ? "Partially Paid" : "Unpaid");
@@ -446,6 +455,10 @@ if ($method === "POST" || $method === "PUT") {
         $masterCols[] = $ipdCol;
         $masterVals[] = ":ipd_link";
       }
+      if ($advanceCol) {
+        $masterCols[] = $advanceCol;
+        $masterVals[] = ":advance_payment";
+      }
 
       $insertMaster = $pdo->prepare(
         "INSERT INTO {$masterTable}
@@ -472,6 +485,7 @@ if ($method === "POST" || $method === "PUT") {
         ":insurance_claim_no" => to_nullable_text($body["insurance_claim_no"] ?? null),
         ":notes" => to_nullable_text($body["notes"] ?? null),
       ];
+      if ($advanceCol) $insertParams[":advance_payment"] = $advancePayment;
       if ($apptCol) $insertParams[":appt_link"] = to_nullable_text($body["appointment_id"] ?? null);
       if ($consultantCol) $insertParams[":consultant"] = $consultantValue;
       if ($opdCol) $insertParams[":opd_link"] = to_nullable_text($body["opd_visit_id"] ?? null);
@@ -513,6 +527,7 @@ if ($method === "POST" || $method === "PUT") {
       if ($consultantCol) $setParts[] = "{$consultantCol} = :consultant";
       if ($opdCol) $setParts[] = "{$opdCol} = :opd_link";
       if ($ipdCol) $setParts[] = "{$ipdCol} = :ipd_link";
+      if ($advanceCol && $advancePayment > 0) $setParts[] = "{$advanceCol} = :advance_payment";
 
       $updateMaster = $pdo->prepare(
         "UPDATE {$masterTable}
@@ -538,6 +553,7 @@ if ($method === "POST" || $method === "PUT") {
         ":insurance_claim_no" => to_nullable_text($body["insurance_claim_no"] ?? null),
         ":notes" => to_nullable_text($body["notes"] ?? null),
       ];
+      if ($advanceCol && $advancePayment > 0) $updateParams[":advance_payment"] = $advancePayment;
       if ($apptCol) $updateParams[":appt_link"] = to_nullable_text($body["appointment_id"] ?? null);
       if ($consultantCol) $updateParams[":consultant"] = $consultantValue;
       if ($opdCol) $updateParams[":opd_link"] = to_nullable_text($body["opd_visit_id"] ?? null);
