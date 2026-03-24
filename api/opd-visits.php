@@ -75,7 +75,6 @@ function token_base_for_date($visitDate) {
 }
 
 function next_token_no($pdo, $visitDate) {
-  $base = token_base_for_date($visitDate);
   $stmt = $pdo->prepare(
     "SELECT MAX(CAST(token_no AS UNSIGNED)) AS max_no
      FROM opd_visits
@@ -85,7 +84,7 @@ function next_token_no($pdo, $visitDate) {
   $stmt->execute([":visit_date" => $visitDate]);
   $row = $stmt->fetch(PDO::FETCH_ASSOC);
   $maxNo = (int)($row["max_no"] ?? 0);
-  $next = max($base - 1, $maxNo) + 1;
+  $next = $maxNo > 0 ? ($maxNo + 1) : 1;
   return str_pad((string)$next, 3, "0", STR_PAD_LEFT);
 }
 
@@ -151,6 +150,31 @@ function bill_master_consultant_column($pdo) {
   if (column_exists($pdo, "bills_master", "consultant")) return "consultant";
   if (column_exists($pdo, "bills_master", "doctor_name")) return "doctor_name";
   return null;
+}
+
+function latest_bill_status_map($pdo, $column, $values) {
+  if (!table_exists($pdo, "bills_master")) return [];
+  if (!column_exists($pdo, "bills_master", $column) || !column_exists($pdo, "bills_master", "payment_status")) return [];
+  $clean = [];
+  foreach ((array)$values as $v) {
+    $s = trim((string)$v);
+    if ($s !== "") $clean[$s] = true;
+  }
+  $keys = array_keys($clean);
+  if (!count($keys)) return [];
+  $quoted = array_map(function ($v) use ($pdo) { return $pdo->quote($v); }, $keys);
+  $sql = "SELECT {$column} AS key_value, payment_status, bill_date, bill_id
+          FROM bills_master
+          WHERE {$column} IN (" . implode(",", $quoted) . ")
+          ORDER BY bill_date DESC, bill_id DESC";
+  $rows = $pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC);
+  $map = [];
+  foreach ($rows as $r) {
+    $k = trim((string)($r["key_value"] ?? ""));
+    if ($k === "" || isset($map[$k])) continue;
+    $map[$k] = trim((string)($r["payment_status"] ?? "")) ?: "Unpaid";
+  }
+  return $map;
 }
 
 function next_bill_no($pdo) {
@@ -483,6 +507,14 @@ $method = $_SERVER["REQUEST_METHOD"];
 if ($method === "GET") {
   try {
     ensure_opd_schema($pdo);
+    if ((string)($_GET["action"] ?? "") === "next_token") {
+      $visitDate = normalize_date(isset($_GET["visit_date"]) ? (string)$_GET["visit_date"] : date("Y-m-d"));
+      echo json_encode([
+        "visit_date" => $visitDate,
+        "token_no" => next_token_no($pdo, $visitDate),
+      ]);
+      exit;
+    }
     if ((string)($_GET["action"] ?? "") === "normalize_opd_ids") {
       echo json_encode(["ok" => true] + normalize_opd_ids($pdo));
       exit;
@@ -493,13 +525,17 @@ if ($method === "GET") {
     }
 
     $idColumn = opd_id_column($pdo);
+    $today = date("Y-m-d");
+    $hasVisitDate = column_exists($pdo, "opd_visits", "visit_date");
     $orderParts = [];
+    if ($hasVisitDate) $orderParts[] = "visit_date DESC";
     if (column_exists($pdo, "opd_visits", "token_no")) $orderParts[] = "CAST(token_no AS UNSIGNED) ASC";
-    if (column_exists($pdo, "opd_visits", "visit_date")) $orderParts[] = "visit_date ASC";
     if (column_exists($pdo, "opd_visits", "visit_time")) $orderParts[] = "visit_time ASC";
     if ($idColumn !== null) $orderParts[] = "{$idColumn} ASC";
     $orderBy = count($orderParts) > 0 ? implode(", ", $orderParts) : "1 ASC";
     $limit = isset($_GET["limit"]) ? max(1, min(1000, (int)$_GET["limit"])) : 500;
+    $whereSql = $hasVisitDate ? "WHERE v.visit_date >= " . $pdo->quote($today) : "";
+    $whereSqlNoAlias = $hasVisitDate ? "WHERE visit_date >= " . $pdo->quote($today) : "";
     $hasPatientsTable = table_exists($pdo, "patients");
     $canJoinPatients = $hasPatientsTable
       && column_exists($pdo, "opd_visits", "patient_code")
@@ -510,16 +546,44 @@ if ($method === "GET") {
         "SELECT v.*, p.name AS linked_patient_name, p.location AS linked_location
          FROM opd_visits v
          LEFT JOIN patients p ON p.patient_code = v.patient_code
+         {$whereSql}
          ORDER BY {$orderBy}
          LIMIT {$limit}"
       )->fetchAll(PDO::FETCH_ASSOC);
     } else {
-      $rows = $pdo->query("SELECT * FROM opd_visits ORDER BY {$orderBy} LIMIT {$limit}")->fetchAll(PDO::FETCH_ASSOC);
+      $rows = $pdo->query("SELECT * FROM opd_visits {$whereSqlNoAlias} ORDER BY {$orderBy} LIMIT {$limit}")->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    $paymentById = [];
+    $paymentByPatientCode = [];
+    $linkCol = bill_master_link_column($pdo);
+    if ($linkCol !== null && $idColumn !== null) {
+      $opdIds = [];
+      foreach ($rows as $r) {
+        $idVal = isset($r[$idColumn]) ? trim((string)$r[$idColumn]) : "";
+        if ($idVal !== "") $opdIds[] = $idVal;
+      }
+      $paymentById = latest_bill_status_map($pdo, $linkCol, $opdIds);
+    }
+    if (column_exists($pdo, "bills_master", "patient_code")) {
+      $patientCodes = [];
+      foreach ($rows as $r) {
+        $pc = isset($r["patient_code"]) ? trim((string)$r["patient_code"]) : "";
+        if ($pc !== "") $patientCodes[] = $pc;
+      }
+      $paymentByPatientCode = latest_bill_status_map($pdo, "patient_code", $patientCodes);
     }
 
     $out = [];
     foreach ($rows as $row) {
       $idValue = $idColumn !== null && isset($row[$idColumn]) ? (string)$row[$idColumn] : "";
+      $pc = isset($row["patient_code"]) ? trim((string)$row["patient_code"]) : "";
+      $paymentStatus = "Unpaid";
+      if ($idValue !== "" && isset($paymentById[$idValue])) {
+        $paymentStatus = $paymentById[$idValue];
+      } elseif ($pc !== "" && isset($paymentByPatientCode[$pc])) {
+        $paymentStatus = $paymentByPatientCode[$pc];
+      }
       $out[] = [
         "id" => $idValue,
         "patient_code" => isset($row["patient_code"]) ? (string)$row["patient_code"] : "",
@@ -537,6 +601,7 @@ if ($method === "GET") {
         "visit_time" => isset($row["visit_time"]) ? (string)$row["visit_time"] : "",
         "token_no" => isset($row["token_no"]) ? (string)$row["token_no"] : "",
         "status" => isset($row["status"]) ? (string)$row["status"] : "Waiting",
+        "payment_status" => $paymentStatus,
       ];
     }
     echo json_encode($out);

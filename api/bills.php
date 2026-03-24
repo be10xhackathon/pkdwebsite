@@ -210,6 +210,7 @@ if ($method === "GET") {
       ? "appointment_id"
       : (column_exists($pdo, $masterTable, "appt_id") ? "appt_id" : null);
     $consultantCol = column_exists($pdo, $masterTable, "consultant") ? "consultant" : null;
+    $specialityCol = column_exists($pdo, $masterTable, "speciality") ? "speciality" : null;
     $opdCol = column_exists($pdo, $masterTable, "opd_visit_id")
       ? "opd_visit_id"
       : (column_exists($pdo, $masterTable, "opd_id") ? "opd_id" : null);
@@ -239,6 +240,7 @@ if ($method === "GET") {
       "SELECT
         bm.bill_id, bm.bill_no, bm.patient_code,
         " . ($consultantCol ? "bm.{$consultantCol} AS consultant" : "NULL AS consultant") . ",
+        " . ($specialityCol ? "bm.{$specialityCol} AS speciality" : "NULL AS speciality") . ",
         " . ($apptCol ? "bm.{$apptCol} AS appointment_id" : "NULL AS appointment_id") . ",
         " . ($opdCol ? "bm.{$opdCol} AS opd_visit_id" : "NULL AS opd_visit_id") . ",
         " . ($ipdCol ? "bm.{$ipdCol} AS ipd_admission_id" : "NULL AS ipd_admission_id") . ",
@@ -310,6 +312,7 @@ if ($method === "POST" || $method === "PUT") {
       ? "appointment_id"
       : (column_exists($pdo, $masterTable, "appt_id") ? "appt_id" : null);
     $consultantCol = column_exists($pdo, $masterTable, "consultant") ? "consultant" : null;
+    $specialityCol = column_exists($pdo, $masterTable, "speciality") ? "speciality" : null;
     $opdCol = column_exists($pdo, $masterTable, "opd_visit_id")
       ? "opd_visit_id"
       : (column_exists($pdo, $masterTable, "opd_id") ? "opd_id" : null);
@@ -447,6 +450,10 @@ if ($method === "POST" || $method === "PUT") {
         $masterCols[] = $consultantCol;
         $masterVals[] = ":consultant";
       }
+      if ($specialityCol) {
+        $masterCols[] = $specialityCol;
+        $masterVals[] = ":speciality";
+      }
       if ($opdCol) {
         $masterCols[] = $opdCol;
         $masterVals[] = ":opd_link";
@@ -488,6 +495,7 @@ if ($method === "POST" || $method === "PUT") {
       if ($advanceCol) $insertParams[":advance_payment"] = $advancePayment;
       if ($apptCol) $insertParams[":appt_link"] = to_nullable_text($body["appointment_id"] ?? null);
       if ($consultantCol) $insertParams[":consultant"] = $consultantValue;
+      if ($specialityCol) $insertParams[":speciality"] = to_nullable_text($body["speciality"] ?? null);
       if ($opdCol) $insertParams[":opd_link"] = to_nullable_text($body["opd_visit_id"] ?? null);
       if ($ipdCol) $insertParams[":ipd_link"] = to_nullable_text($body["ipd_admission_id"] ?? null);
       $insertMaster->execute($insertParams);
@@ -525,6 +533,7 @@ if ($method === "POST" || $method === "PUT") {
       ];
       if ($apptCol) $setParts[] = "{$apptCol} = :appt_link";
       if ($consultantCol) $setParts[] = "{$consultantCol} = :consultant";
+      if ($specialityCol) $setParts[] = "{$specialityCol} = :speciality";
       if ($opdCol) $setParts[] = "{$opdCol} = :opd_link";
       if ($ipdCol) $setParts[] = "{$ipdCol} = :ipd_link";
       if ($advanceCol && $advancePayment > 0) $setParts[] = "{$advanceCol} = :advance_payment";
@@ -556,6 +565,7 @@ if ($method === "POST" || $method === "PUT") {
       if ($advanceCol && $advancePayment > 0) $updateParams[":advance_payment"] = $advancePayment;
       if ($apptCol) $updateParams[":appt_link"] = to_nullable_text($body["appointment_id"] ?? null);
       if ($consultantCol) $updateParams[":consultant"] = $consultantValue;
+      if ($specialityCol) $updateParams[":speciality"] = to_nullable_text($body["speciality"] ?? null);
       if ($opdCol) $updateParams[":opd_link"] = to_nullable_text($body["opd_visit_id"] ?? null);
       if ($ipdCol) $updateParams[":ipd_link"] = to_nullable_text($body["ipd_admission_id"] ?? null);
       $updateMaster->execute($updateParams);

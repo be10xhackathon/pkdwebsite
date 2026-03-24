@@ -14,7 +14,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
-import { Trash2 } from "lucide-react";
+import { Printer, Trash2 } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import { nowInIST, todayISOInIST } from "@/lib/datetime";
@@ -45,6 +45,15 @@ interface DoctorRow {
   id: string;
   name: string;
 }
+
+type IPDAdmissionPrintRow = {
+  id: string;
+  patient_code?: string;
+  admission_date?: string;
+  expected_discharge?: string;
+  room_type?: string;
+  ward?: string;
+};
 
 type BillLine = {
   line_no: number;
@@ -98,6 +107,7 @@ type BillMasterRow = {
   payment_mode?: string | null;
   insurance_provider?: string | null;
   insurance_claim_no?: string | null;
+  speciality?: string | null;
   notes?: string | null;
   subtotal: string | number;
   total_amount: string | number;
@@ -112,8 +122,8 @@ type LoadIssue = {
 };
 const NEW_BILL_OPTION_VALUE = "__new_bill__";
 const MERCHANT_NAME = "PKD Nursing Home";
-const GPAY_NUMBER = "+909940664464";
-const UPI_VPA = "nithiyanandam.kalimuthu-2@okicici";
+const GPAY_NUMBER = "+919894726848";
+const UPI_VPA = "PKDNURSINGHOME@iob";
 
 const toDateOnly = (value?: string) => {
   if (!value) return "";
@@ -201,6 +211,7 @@ const Billing = () => {
   const [patients, setPatients] = useState<PatientRow[]>([]);
   const [services, setServices] = useState<ServiceRow[]>([]);
   const [doctors, setDoctors] = useState<DoctorRow[]>([]);
+  const [ipdAdmissions, setIpdAdmissions] = useState<IPDAdmissionPrintRow[]>([]);
   const [savedBills, setSavedBills] = useState<BillMasterRow[]>([]);
   const [billsLoading, setBillsLoading] = useState(false);
   const [selectedBillId, setSelectedBillId] = useState<number | null>(null);
@@ -214,6 +225,7 @@ const Billing = () => {
   const [paymentMode, setPaymentMode] = useState("Cash");
   const [insuranceProvider, setInsuranceProvider] = useState("");
   const [insuranceClaimNo, setInsuranceClaimNo] = useState("");
+  const [speciality, setSpeciality] = useState("");
   const [consultantName, setConsultantName] = useState("");
   const [paidAmount, setPaidAmount] = useState("0");
   const [paymentValue, setPaymentValue] = useState("0.00");
@@ -227,6 +239,7 @@ const Billing = () => {
   const patientLookupRef = useRef<HTMLInputElement | null>(null);
   const detailDescriptionRefs = useRef<Array<HTMLInputElement | null>>([]);
   const discountAmountRef = useRef<HTMLInputElement | null>(null);
+  const advanceAmountRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const load = async () => {
@@ -333,6 +346,23 @@ const Billing = () => {
     void loadBills();
   }, [selectedPatientCode]);
 
+  useEffect(() => {
+    const loadIpdAdmissions = async () => {
+      if (!selectedPatientCode) {
+        setIpdAdmissions([]);
+        return;
+      }
+      try {
+        const rows = await apiGet<IPDAdmissionPrintRow[]>("/ipd-admissions");
+        const safeRows = Array.isArray(rows) ? rows : [];
+        setIpdAdmissions(safeRows.filter((r) => String(r.patient_code || "").trim() === selectedPatientCode));
+      } catch {
+        setIpdAdmissions([]);
+      }
+    };
+    void loadIpdAdmissions();
+  }, [selectedPatientCode]);
+
   const patientOptions = useMemo(
     () => patients.filter((p) => p.patient_code && p.name).sort((a, b) => (a.name || "").localeCompare(b.name || "")),
     [patients]
@@ -347,6 +377,19 @@ const Billing = () => {
     () => (selectedBillId ? savedBills.find((b) => b.bill_id === selectedBillId) || null : null),
     [savedBills, selectedBillId]
   );
+
+  const selectedIpdAdmission = useMemo(() => {
+    if (!selectedPatientCode || ipdAdmissions.length === 0) return null;
+    const linkedId = String(selectedBill?.ipd_admission_id || "").trim();
+    if (linkedId) {
+      const linked = ipdAdmissions.find((r) => String(r.id || "").trim() === linkedId);
+      if (linked) return linked;
+    }
+    const sorted = [...ipdAdmissions].sort((a, b) =>
+      String(b.admission_date || "").localeCompare(String(a.admission_date || ""))
+    );
+    return sorted[0] || null;
+  }, [ipdAdmissions, selectedBill?.ipd_admission_id, selectedPatientCode]);
 
   useEffect(() => {
     if (billsLoading) {
@@ -506,6 +549,12 @@ const Billing = () => {
   };
 
   const totalAmount = useMemo(() => billingLines.reduce((sum, line) => sum + line.amount, 0), [billingLines]);
+  const totalPayableRaw = useMemo(() => {
+    const billLevelDiscount = Number(extraDiscount) || 0;
+    const paid = Number(paidAmount) || 0;
+    const advance = Number(advanceAmount) || 0;
+    return totalAmount - billLevelDiscount - paid - advance;
+  }, [totalAmount, extraDiscount, paidAmount, advanceAmount]);
   const totalPayableInDetails = useMemo(() => {
     const billLevelDiscount = Number(extraDiscount) || 0;
     const paid = Number(paidAmount) || 0;
@@ -524,7 +573,6 @@ const Billing = () => {
     const billDateText = toDateOnly(selectedBill?.bill_date) || billDate || todayISOInIST();
     return [
       `Merchant Name: ${MERCHANT_NAME}`,
-      `Merchant Mobile: ${GPAY_NUMBER}`,
       `Bill No: ${billNo}`,
       `Patient Name: ${patient}`,
       `Patient Code: ${selectedPatientCode}`,
@@ -564,6 +612,10 @@ const Billing = () => {
     if (paid >= totalAmount) return "Paid";
     return "Partially Paid";
   }, [selectedBill?.payment_status, paidAmount, totalAmount]);
+  const baseAdvanceAmount = Number(selectedBill?.advance_payment || 0) || 0;
+  const currentAdvanceAmount = Number(advanceAmount) || 0;
+  const canPrintAdvance = currentAdvanceAmount > 0 && Math.abs(currentAdvanceAmount - baseAdvanceAmount) > 0.0001;
+  const disableAdjustments = totalPayableInDetails <= 0;
   const isInsuranceMode = String(paymentMode || "").toLowerCase() === "insurance";
   const isUpiMode = String(paymentMode || "").toLowerCase() === "upi";
   const paymentAmount = Number(paymentValue) || 0;
@@ -625,6 +677,7 @@ const Billing = () => {
       setPaymentMode(selectedBill.payment_mode || "Cash");
       setInsuranceProvider(selectedBill.insurance_provider || "");
       setInsuranceClaimNo(selectedBill.insurance_claim_no || "");
+      setSpeciality(selectedBill.speciality || "");
       setConsultantName(((selectedBill.consultant || "").trim()) || (doctors[0]?.name || ""));
       setPaidAmount(String(Number(selectedBill.paid_amount || 0)));
       setAdvanceAmount(String(Number(selectedBill.advance_payment || 0)));
@@ -638,6 +691,7 @@ const Billing = () => {
     setPaymentMode("Cash");
     setInsuranceProvider("");
     setInsuranceClaimNo("");
+    setSpeciality("");
     setConsultantName(doctors[0]?.name || "");
     setPaidAmount("0");
     setAdvanceAmount("0");
@@ -720,6 +774,7 @@ const Billing = () => {
       payment_mode: paymentMode || null,
       insurance_provider: isInsuranceMode ? (insuranceProvider.trim() || null) : null,
       insurance_claim_no: isInsuranceMode ? (insuranceClaimNo.trim() || null) : null,
+      speciality: speciality.trim() || null,
       consultant: (consultantName || "Consultant").trim(),
       paid_amount: paidAmountForSave,
       advance_amount: Number(advanceAmount) || 0,
@@ -751,6 +806,26 @@ const Billing = () => {
         const effectiveHasChanges = hasBillingChanges || paymentEntry > 0;
         if (paymentEntry > 0 && !hasBillingChanges) {
           setHasBillingChanges(true);
+        }
+        if (totalPayableRaw < 0) {
+          const discount = Number(extraDiscount) || 0;
+          const advance = Number(advanceAmount) || 0;
+          const paid = Number(paidAmount) || 0;
+          const discountExceeded = totalAmount - discount - advance - paid < 0 && discount > 0;
+          if (discountExceeded) {
+            window.alert("Discount Amount cannot be greater than amount payable.");
+            setTimeout(() => {
+              discountAmountRef.current?.focus();
+              discountAmountRef.current?.select();
+            }, 0);
+          } else {
+            window.alert("Advance Amount cannot be greater than total payable amount.");
+            setTimeout(() => {
+              advanceAmountRef.current?.focus();
+              advanceAmountRef.current?.select();
+            }, 0);
+          }
+          return { ok: false as const, latestBill: null as BillMasterRow | null };
         }
         if (totalPayableInDetails < 0) {
           window.alert("Discount Amount cannot be greater than amount payable.");
@@ -883,7 +958,10 @@ const Billing = () => {
     e.currentTarget.select();
   };
 
-  const printBill = (billOverride?: BillMasterRow | null) => {
+  const printBill = (
+    billOverride?: BillMasterRow | null,
+    options?: { forceBillType?: "OPD" | "IPD" | "Others"; advanceOnly?: boolean; advanceAmount?: number }
+  ) => {
     const billForPrint = billOverride || selectedBill;
     const escapeHtml = (value: string) =>
       value
@@ -898,11 +976,29 @@ const Billing = () => {
     const patientAddress = selectedPatient?.address || selectedPatient?.location || "-";
     const patientPhone = selectedPatient?.mobile || "-";
     const paymentModeLabel = billForPrint?.payment_mode || paymentMode || "-";
-    const normalizedPrintBillType = normalizeBillType(billForPrint?.bill_type || billType);
+    const normalizedPrintBillType = normalizeBillType(options?.forceBillType || billForPrint?.bill_type || billType);
     const printLayoutName = normalizedPrintBillType === "IPD" ? "IPD_BILL_LAYOUT" : "OPD_BILL_LAYOUT";
-    const printBillHeading = normalizedPrintBillType === "IPD" ? "IPD Bill" : "OPD Bill";
+    const printBillHeading = printLayoutName === "IPD_BILL_LAYOUT" ? "FINAL BILL" : "Cash Bill";
+    const isIpdLayout = printLayoutName === "IPD_BILL_LAYOUT";
+    const cashBillTopMargin = normalizedPrintBillType === "OPD" ? "2px" : "10px";
+    const printPageRule =
+      normalizedPrintBillType === "OPD"
+        ? "@page { size: A5 landscape; margin: 8mm; }"
+        : normalizedPrintBillType === "IPD"
+          ? "@page { size: A4 portrait; margin: 8mm; }"
+          : "@page { margin: 8mm; }";
+    const printScaleRule = normalizedPrintBillType === "IPD" ? "zoom: 80%;" : "";
     const consultant = (billForPrint?.consultant || consultantName || "—").trim() || "—";
-    const discountAmount = Number(billForPrint?.discount_amount ?? extraDiscount ?? 0) || 0;
+    const ipdNo = selectedIpdAdmission?.id || (billForPrint?.ipd_admission_id || "").trim() || "-";
+    const admissionDateValue = String(selectedIpdAdmission?.admission_date || "").trim() || "-";
+    const dischargeDateValue = String(selectedIpdAdmission?.expected_discharge || "").trim() || "-";
+    const roomTypeValue = String(selectedIpdAdmission?.room_type || selectedIpdAdmission?.ward || "").trim() || "-";
+    const primaryPanelValue = String(billForPrint?.insurance_provider || "").trim() || "-";
+    const insuranceClaimNoValue = String(billForPrint?.insurance_claim_no || "").trim() || "-";
+    const specialityValue = String(billForPrint?.speciality || "").trim() || "-";
+    const isAdvanceOnlyPrint = Boolean(options?.advanceOnly);
+    const advanceOnlyAmount = Math.max(0, Number(options?.advanceAmount ?? 0) || 0);
+    const discountAmount = isAdvanceOnlyPrint ? 0 : (Number(billForPrint?.discount_amount ?? extraDiscount ?? 0) || 0);
     const logoSrc = `${window.location.origin}${import.meta.env.BASE_URL}bill-logo.jpeg`;
     const billNoText = (billForPrint?.bill_no || "—").trim() || "—";
     const billedByUser =
@@ -946,19 +1042,34 @@ const Billing = () => {
     const billDateTimeRaw = String(billForPrint?.bill_date || billDate || "");
     const printDate = formatDatePart(billDateTimeRaw);
     const printTime = formatTimePart(billDateTimeRaw);
+    const billDateTimeValue = billDateTimeRaw.trim() || "-";
 
-    const rows = (billForPrint?.details || []).length
+    const rows = isAdvanceOnlyPrint
+      ? [
+          {
+            line: 1,
+            description: "Advance Payment",
+            qty: 1,
+            rate: advanceOnlyAmount,
+            gst: 0,
+            discount: 0,
+            amount: advanceOnlyAmount,
+          },
+        ]
+      : (billForPrint?.details || []).length
       ? (billForPrint?.details || []).map((d, idx) => {
           const qty = Number(d.qty || 0);
           const rate = Number(d.unit_price || 0);
           const amount = Number(d.line_total || 0);
           const explicitDiscount = Number(d.discount_amount || 0);
           const inferredDiscount = Math.max(0, (qty * rate) - amount);
+          const gst = Number(d.tax_percent || 0);
           return {
             line: idx + 1,
             description: d.service_name || d.service_code || "Service",
             qty,
             rate,
+            gst: Number.isFinite(gst) ? gst : 0,
             discount: explicitDiscount > 0 ? explicitDiscount : inferredDiscount,
             amount,
           };
@@ -968,16 +1079,22 @@ const Billing = () => {
           description: line.description,
           qty: Number(line.qty || 0),
           rate: Number(line.unit_price || 0),
+          gst: Number(line.gst || 0),
           discount: Number(line.discount_amount || 0),
           amount: Number(line.amount || 0),
         }));
 
+    const showGstColumn = isAdvanceOnlyPrint;
     const detailTotal = rows.reduce((sum, row) => sum + row.amount, 0);
-    const subtotalAmount = Number(billForPrint?.subtotal ?? detailTotal ?? 0) || 0;
+    const subtotalAmount = isAdvanceOnlyPrint ? detailTotal : (Number(billForPrint?.subtotal ?? detailTotal ?? 0) || 0);
     const roundOffAmount = Number(billForPrint?.round_off ?? 0) || 0;
-    const netAmount = Number(billForPrint?.total_amount ?? (subtotalAmount - discountAmount + roundOffAmount)) || 0;
+    const netAmount = isAdvanceOnlyPrint
+      ? subtotalAmount
+      : (Number(billForPrint?.total_amount ?? (subtotalAmount - discountAmount + roundOffAmount)) || 0);
     const amountPaidValue = Number(billForPrint?.paid_amount ?? paidAmount ?? 0) || 0;
-    const balanceAmountValue = Number(billForPrint?.balance_amount ?? (netAmount - amountPaidValue)) || 0;
+    const balanceAmountValue = isAdvanceOnlyPrint
+      ? Math.max(0, netAmount - amountPaidValue)
+      : (Number(billForPrint?.balance_amount ?? (netAmount - amountPaidValue)) || 0);
     const rowsHtml = rows
       .map(
         (r) => `
@@ -986,74 +1103,182 @@ const Billing = () => {
             <td>${r.description}</td>
             <td style="text-align:right;">${r.qty}</td>
             <td style="text-align:right;">${money(r.rate)}</td>
+            ${showGstColumn ? `<td style="text-align:right;">${r.gst}</td>` : ""}
             <td style="text-align:right;">${money(r.discount)}</td>
             <td style="text-align:right;">${money(r.amount)}</td>
           </tr>`
       )
       .join("");
+    const summaryRowsHtml = isAdvanceOnlyPrint
+      ? `
+                  <tr>
+                    <td class="label">Total Amount</td>
+                    <td class="colon">:</td>
+                    <td class="value">${money(subtotalAmount)}</td>
+                  </tr>
+        `
+      : `
+                  <tr>
+                    <td class="label">Total Amount</td>
+                    <td class="colon">:</td>
+                    <td class="value">${money(subtotalAmount)}</td>
+                  </tr>
+                  <tr>
+                    <td class="label">Discount Amount</td>
+                    <td class="colon">:</td>
+                    <td class="value">${money(discountAmount)}</td>
+                  </tr>
+                  <tr>
+                    <td class="label">Net Amount</td>
+                    <td class="colon">:</td>
+                    <td class="value">${money(netAmount)}</td>
+                  </tr>
+                  <tr>
+                    <td class="label">Amount Paid</td>
+                    <td class="colon">:</td>
+                    <td class="value">${money(amountPaidValue)}</td>
+                  </tr>
+                  <tr>
+                    <td class="label">Balance to be Paid</td>
+                    <td class="colon">:</td>
+                    <td class="value">${money(balanceAmountValue)}</td>
+                  </tr>
+        `;
+    const billDetailsClass = isIpdLayout ? "bill-details ipd-details" : "bill-details";
 
-    const html = `
-      <!doctype html>
-      <html>
-        <head>
-          <meta charset="utf-8" />
-          <meta name="pkd-bill-layout" content="${printLayoutName}" />
-          <title></title>
-          <style>
-            @page { margin: 8mm; }
-            html, body { margin: 0; padding: 0; }
-            body { font-family: "Courier New", Courier, monospace; padding: 12px; color: #000; }
-            .bill-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
-            .header-left { display: flex; flex-direction: row; align-items: center; gap: 10px; }
-            .hospital-logo { width: 48px; height: 48px; object-fit: cover; border-radius: 6px; }
-            .hospital-name { margin: 0; font-size: 20px; line-height: 1.15; text-align: left; color: #0b2c6b; font-weight: 700; font-family: Arial, sans-serif; white-space: pre-line; }
-            .hospital-address { margin: 0; font-size: 13px; line-height: 1.4; text-align: right; color: #6b7280; white-space: pre-line; }
-            .hospital-address strong { font-weight: 700; }
-            .cash-bill { margin: 10px 0 6px; text-align: center; font-family: "Courier New", Courier, monospace; font-size: 18px; font-weight: 700; }
-            .header-line { border: 0; border-top: 1px solid #9ca3af; margin: 0 0 14px; }
-            .bill-details { margin-bottom: 14px; font-size: 13px; color: #000; }
-            .detail-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; margin-bottom: 1px; }
-            .detail-left { flex: 1; text-align: left; }
-            .detail-right { min-width: 280px; text-align: right; }
-            .detail-item { display: inline-grid; grid-template-columns: 120px 12px 1fr; align-items: baseline; }
-            .detail-item .label { text-align: left; }
-            .detail-item .colon { text-align: center; }
-            .detail-item .value { text-align: left; }
-            .detail-right .detail-item { grid-template-columns: 112px 12px 120px; justify-content: end; align-items: baseline; white-space: nowrap; }
-            .detail-right .detail-item .label { text-align: right; }
-            .detail-right .detail-item .colon { text-align: center; width: 12px; }
-            .detail-right .detail-item .value { text-align: right; min-width: 0; white-space: nowrap; padding-left: 2px; }
-            .summary-block { margin: 10px 0 8px; font-size: 13px; color: #000; display: flex; justify-content: flex-end; }
-            .summary-content { width: 380px; }
-            .summary-table { width: 100%; border-collapse: collapse; }
-            .summary-table td { border: 0; padding: 1px 0; font-size: 13px; line-height: 1.25; }
-            .summary-table .label { width: 190px; text-align: right; font-weight: 700; }
-            .summary-table .colon { width: 12px; text-align: center; font-weight: 700; }
-            .summary-table .value { width: 178px; text-align: right; }
-            .summary-line { border: 0; border-top: 1px solid #9ca3af; margin: 8px 0; }
-            .billed-by { margin-top: 16px; font-size: 13px; color: #000; text-align: right; }
-            table { width: 100%; border-collapse: collapse; margin-top: 8px; }
-            th, td { border: 1px solid #ccc; padding: 8px; font-size: 13px; }
-            th { background: #f5f5f5; text-align: left; }
-            tbody tr:nth-child(odd) { background: #e0f2fe; }
-            tbody tr:nth-child(even) { background: #e5e7eb; }
-          </style>
-        </head>
-        <body>
-          <div class="bill-header">
-            <div class="header-left">
-              <img class="hospital-logo" src="${logoSrc}" alt="Hospital Logo" />
-              <h1 class="hospital-name">PKD Nursing Home</h1>
+    const billDetailsHtml =
+      normalizedPrintBillType === "IPD"
+        ? `
+            <div class="detail-row">
+              <div class="detail-left">
+                <span class="detail-item">
+                  <span class="label"><strong>Patient ID</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(selectedPatientCode || "-")}</span>
+                </span>
+              </div>
+              <div class="detail-right">
+                <span class="detail-item">
+                  <span class="label"><strong>Patient Name</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(patientName)}</span>
+                </span>
+              </div>
             </div>
-            <div class="hospital-address">77, Mahatma Gandhi Mandapam Street
-Pollachi-642001.
-
-<strong>Phone:</strong> 04259-226848
-<strong>Mobile:</strong> 72005-16848</div>
-          </div>
-          <div class="cash-bill">${printBillHeading}</div>
-          <hr class="header-line" />
-          <div class="bill-details">
+            <div class="detail-row">
+              <div class="detail-left">
+                <span class="detail-item">
+                  <span class="label"><strong>IPD No.</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(ipdNo)}</span>
+                </span>
+              </div>
+              <div class="detail-right">
+                <span class="detail-item">
+                  <span class="label"><strong>Age/Gender</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(ageGender)}</span>
+                </span>
+              </div>
+            </div>
+            <div class="detail-row">
+              <div class="detail-left">
+                <span class="detail-item">
+                  <span class="label"><strong>Bill No.</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(billNoText)}</span>
+                </span>
+              </div>
+              <div class="detail-right">
+                <span class="detail-item">
+                  <span class="label"><strong>Bill Date & Time</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(billDateTimeValue)}</span>
+                </span>
+              </div>
+            </div>
+            <div class="detail-row">
+              <div class="detail-left">
+                <span class="detail-item">
+                  <span class="label"><strong>Contact No.</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(patientPhone)}</span>
+                </span>
+              </div>
+              <div class="detail-right">
+                <span class="detail-item">
+                  <span class="label"><strong>Address</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(patientAddress)}</span>
+                </span>
+              </div>
+            </div>
+            <div class="detail-row">
+              <div class="detail-left">
+                <span class="detail-item">
+                  <span class="label"><strong>Admission Date</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(admissionDateValue)}</span>
+                </span>
+              </div>
+              <div class="detail-right">
+                <span class="detail-item">
+                  <span class="label"><strong>Discharge Date</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(dischargeDateValue)}</span>
+                </span>
+              </div>
+            </div>
+            <div class="detail-row">
+              <div class="detail-left">
+                <span class="detail-item">
+                  <span class="label"><strong>Admission Room Type</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(roomTypeValue)}</span>
+                </span>
+              </div>
+              <div class="detail-right">
+                <span class="detail-item">
+                  <span class="label"><strong>Discharge Room Type</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(roomTypeValue)}</span>
+                </span>
+              </div>
+            </div>
+            <div class="detail-row">
+              <div class="detail-left">
+                <span class="detail-item">
+                  <span class="label"><strong>Primary Doctor Name</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(consultant)}</span>
+                </span>
+              </div>
+              <div class="detail-right">
+                <span class="detail-item">
+                  <span class="label"><strong>Primary Panel</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(primaryPanelValue)}</span>
+                </span>
+              </div>
+            </div>
+            <div class="detail-row">
+              <div class="detail-left">
+                <span class="detail-item">
+                  <span class="label"><strong>Speciality</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(specialityValue)}</span>
+                </span>
+              </div>
+              <div class="detail-right">
+                <span class="detail-item">
+                  <span class="label"><strong>Insurance Claim No.</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(insuranceClaimNoValue)}</span>
+                </span>
+              </div>
+            </div>
+          `
+        : `
             <div class="detail-row">
               <div class="detail-left">
                 <span class="detail-item">
@@ -1128,14 +1353,92 @@ Pollachi-642001.
               </div>
               <div class="detail-right"></div>
             </div>
+          `;
+
+    const html = `
+      <!doctype html>
+      <html>
+        <head>
+          <meta charset="utf-8" />
+          <meta name="pkd-bill-layout" content="${printLayoutName}" />
+          <title></title>
+          <style>
+            ${printPageRule}
+            html, body { margin: 0; padding: 0; }
+            body { font-family: "Courier New", Courier, monospace; padding: 12px; color: #000; ${printScaleRule} }
+            .bill-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+            .header-left { display: flex; flex-direction: row; align-items: center; gap: 10px; }
+            .hospital-logo { width: 48px; height: 48px; object-fit: cover; border-radius: 6px; }
+            .hospital-name { margin: 0; font-size: 20px; line-height: 1.15; text-align: left; color: #0b2c6b; font-weight: 700; font-family: Arial, sans-serif; white-space: pre-line; }
+            .hospital-address { margin: 0; font-size: 13px; line-height: 1.4; text-align: right; color: #6b7280; white-space: pre-line; }
+            .hospital-address strong { font-weight: 700; }
+            .cash-bill { margin: ${cashBillTopMargin} 0 6px; text-align: center; font-family: "Courier New", Courier, monospace; font-size: 18px; font-weight: 700; }
+            .header-line { border: 0; border-top: 1px solid #9ca3af; margin: 0 0 14px; }
+            .bill-details { margin-bottom: 14px; font-size: 13px; color: #000; }
+            .detail-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; margin-bottom: 1px; }
+            .detail-left { flex: 1; text-align: left; }
+            .detail-right { min-width: 280px; text-align: right; }
+            .detail-item { display: inline-grid; grid-template-columns: 120px 12px 1fr; align-items: baseline; }
+            .detail-item .label { text-align: left; }
+            .detail-item .colon { text-align: center; }
+            .detail-item .value { text-align: left; }
+            .detail-right .detail-item { grid-template-columns: 112px 12px 120px; justify-content: end; align-items: baseline; white-space: nowrap; }
+            .detail-right .detail-item .label { text-align: right; }
+            .detail-right .detail-item .colon { text-align: center; width: 12px; }
+            .detail-right .detail-item .value { text-align: right; min-width: 0; white-space: nowrap; padding-left: 2px; }
+            .ipd-details .detail-row { justify-content: center; gap: 24px; }
+            .ipd-details .detail-left,
+            .ipd-details .detail-right { flex: 0 0 46%; max-width: 46%; min-width: 0; text-align: left; }
+            .ipd-details .detail-item,
+            .ipd-details .detail-right .detail-item { grid-template-columns: 170px 12px 1fr; justify-content: start; }
+            .ipd-details .detail-item,
+            .ipd-details .detail-right .detail-item { align-items: start; white-space: normal; }
+            .ipd-details .detail-right .detail-item .label { text-align: left; }
+            .ipd-details .detail-right .detail-item .value { text-align: left; }
+            .ipd-details .detail-item .value,
+            .ipd-details .detail-right .detail-item .value { white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
+            .details-bottom-line { border: 0; border-top: 1px solid #9ca3af; margin: 8px 0 10px; }
+            .summary-block { margin: 10px 0 8px; font-size: 13px; color: #000; display: flex; justify-content: flex-end; }
+            .summary-content { width: 380px; }
+            .summary-table { width: 100%; border-collapse: collapse; }
+            .summary-table td { border: 0; padding: 1px 0; font-size: 13px; line-height: 1.25; }
+            .summary-table .label { width: 190px; text-align: right; font-weight: 700; }
+            .summary-table .colon { width: 12px; text-align: center; font-weight: 700; }
+            .summary-table .value { width: 178px; text-align: right; }
+            .summary-line { border: 0; border-top: 1px solid #9ca3af; margin: 8px 0; }
+            .billed-by { margin-top: 16px; font-size: 13px; color: #000; text-align: right; }
+            table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+            th, td { border: 1px solid #ccc; padding: 8px; font-size: 13px; }
+            th { background: #f5f5f5; text-align: left; }
+            tbody tr:nth-child(odd) { background: #e0f2fe; }
+            tbody tr:nth-child(even) { background: #e5e7eb; }
+          </style>
+        </head>
+        <body>
+          <div class="bill-header">
+            <div class="header-left">
+              <img class="hospital-logo" src="${logoSrc}" alt="Hospital Logo" />
+              <h1 class="hospital-name">PKD Nursing Home</h1>
+            </div>
+            <div class="hospital-address">77, Mahatma Gandhi Mandapam Street
+Pollachi-642001.
+<strong>Phone:</strong> 04259-226848
+<strong>Mobile:</strong> 72005-16848</div>
           </div>
+          <div class="cash-bill">${printBillHeading}</div>
+          <hr class="header-line" />
+          <div class="${billDetailsClass}">
+            ${billDetailsHtml}
+          </div>
+          <hr class="details-bottom-line" />
           <table>
             <thead>
               <tr>
-                <th>#</th>
+                <th>Sl. No.</th>
                 <th>Description</th>
                 <th style="text-align:right;">Qty</th>
                 <th style="text-align:right;">Rate</th>
+                ${showGstColumn ? `<th style="text-align:right;">GST</th>` : ""}
                 <th style="text-align:right;">Discount</th>
                 <th style="text-align:right;">Amount</th>
               </tr>
@@ -1146,37 +1449,13 @@ Pollachi-642001.
             <div class="summary-content">
               <table class="summary-table">
                 <tbody>
-                  <tr>
-                    <td class="label">Total Amount</td>
-                    <td class="colon">:</td>
-                    <td class="value">${money(subtotalAmount)}</td>
-                  </tr>
-                  <tr>
-                    <td class="label">Discount Amount</td>
-                    <td class="colon">:</td>
-                    <td class="value">${money(discountAmount)}</td>
-                  </tr>
-                  <tr>
-                    <td class="label">Net Amount</td>
-                    <td class="colon">:</td>
-                    <td class="value">${money(netAmount)}</td>
-                  </tr>
-                  <tr>
-                    <td class="label">Amount Paid</td>
-                    <td class="colon">:</td>
-                    <td class="value">${money(amountPaidValue)}</td>
-                  </tr>
-                  <tr>
-                    <td class="label">Balance to be Paid</td>
-                    <td class="colon">:</td>
-                    <td class="value">${money(balanceAmountValue)}</td>
-                  </tr>
+                  ${summaryRowsHtml}
                 </tbody>
               </table>
             </div>
           </div>
           <hr class="summary-line" />
-          <div class="billed-by"><br/><br/><strong>Billed By:</strong> ${escapeHtml(billedByUser)}</div>
+          <div class="billed-by"><strong>Billed By:</strong> ${escapeHtml(billedByUser)}</div>
         </body>
       </html>
     `;
@@ -1260,6 +1539,16 @@ Pollachi-642001.
       return;
     }
     printBill();
+  };
+
+  const handleAdvancePrint = () => {
+    const adv = Math.max(0, Number(advanceAmount) || 0);
+    if (adv <= 0) {
+      toast({ title: "Invalid Advance Amount", description: "Advance Amount must be greater than 0.", variant: "destructive" });
+      return;
+    }
+    // Explicitly bypass Print Bill save/confirm flow and always print as OPD layout.
+    printBill(selectedBill, { forceBillType: "OPD", advanceOnly: true, advanceAmount: adv });
   };
 
   useEffect(() => {
@@ -1549,19 +1838,35 @@ Pollachi-642001.
               <div className="space-y-1">
                 <Label>Advance Amount</Label>
                 <p className="text-xs text-muted-foreground">Mapped to bills_master.advance_payment.</p>
-                <Input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={advanceAmount}
-                  onChange={(e) => {
-                    setAdvanceAmount(e.target.value);
-                    setHasBillingChanges(true);
-                  }}
-                  onFocus={selectAllOnFocus}
-                  placeholder="Advance Amount"
-                  aria-label="Advance Amount"
-                />
+                <div className="flex items-center gap-2">
+                  <Input
+                    ref={advanceAmountRef}
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    className="w-36"
+                    value={advanceAmount}
+                    onChange={(e) => {
+                      setAdvanceAmount(e.target.value);
+                      setHasBillingChanges(true);
+                    }}
+                    onFocus={selectAllOnFocus}
+                    placeholder="Advance Amount"
+                    aria-label="Advance Amount"
+                    disabled={disableAdjustments}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    title="Print"
+                    aria-label="Print Advance"
+                    disabled={!canPrintAdvance || disableAdjustments}
+                    onClick={handleAdvancePrint}
+                  >
+                    <Printer className="h-4 w-4" />
+                  </Button>
+                </div>
               </div>
               <div className="space-y-1">
                 <Label>Discount Amount</Label>
@@ -1571,6 +1876,8 @@ Pollachi-642001.
                   type="number"
                   min="0"
                   step="0.01"
+                  disabled={disableAdjustments}
+                  className={disableAdjustments ? "bg-muted" : ""}
                   value={extraDiscount}
                   onChange={(e) => {
                     setExtraDiscount(e.target.value);
@@ -1597,6 +1904,20 @@ Pollachi-642001.
                 <Label>Payment Status</Label>
                 <p className="text-xs text-muted-foreground">Payment state based on bill/paid amount (read-only).</p>
                 <Input value={currentPaymentStatus} readOnly disabled aria-label="Payment Status (Read Only)" className="bg-muted" />
+              </div>
+              <div className="space-y-1">
+                <Label>Speciality</Label>
+                <p className="text-xs text-muted-foreground">Mapped to bills_master.speciality.</p>
+                <Input
+                  value={speciality}
+                  onChange={(e) => {
+                    setSpeciality(e.target.value);
+                    setHasBillingChanges(true);
+                  }}
+                  onFocus={selectAllOnFocus}
+                  placeholder="Speciality"
+                  aria-label="Speciality"
+                />
               </div>
               <div className="space-y-1">
                 <Label>Notes</Label>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Search, Plus, Stethoscope, Clock3, UserRound, Pencil, Receipt, Trash2 } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { nowInIST, todayISOInIST } from "@/lib/datetime";
 
 interface PatientLite {
@@ -50,6 +50,7 @@ interface OPDVisit {
   visit_time: string;
   token_no: string;
   status: "Waiting" | "In Consultation" | "Completed";
+  payment_status?: string;
 }
 
 const todayIso = () => todayISOInIST();
@@ -83,6 +84,16 @@ const currentTimeCompact = () => {
   return `${hours12}:${minutes}${suffix}`;
 };
 
+const nextTokenFromVisits = (visits: OPDVisit[], visitDate: string) => {
+  const numericTokens = visits
+    .filter((v) => normalizeDate(v.visit_date) === visitDate)
+    .map((v) => Number.parseInt(String(v.token_no || "").trim(), 10))
+    .filter((n) => Number.isFinite(n) && n > 0);
+  const maxNo = numericTokens.length > 0 ? Math.max(...numericTokens) : 0;
+  const next = maxNo > 0 ? (maxNo + 1) : 1;
+  return String(next).padStart(3, "0");
+};
+
 const statusColor = (status: OPDVisit["status"]) => {
   switch (status) {
     case "Waiting":
@@ -96,8 +107,16 @@ const statusColor = (status: OPDVisit["status"]) => {
   }
 };
 
+const paymentStatusColor = (status?: string) => {
+  const s = String(status || "").trim().toLowerCase();
+  if (s === "paid") return "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300";
+  if (s === "partially paid" || s === "partial") return "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300";
+  return "bg-slate-100 text-slate-800 dark:bg-slate-900/30 dark:text-slate-300";
+};
+
 const OPD = () => {
   const navigate = useNavigate();
+  const location = useLocation();
   const [patients, setPatients] = useState<PatientLite[]>([]);
   const [doctorOptions, setDoctorOptions] = useState<string[]>([]);
   const [visits, setVisits] = useState<OPDVisit[]>([]);
@@ -108,6 +127,8 @@ const OPD = () => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [patientLookup, setPatientLookup] = useState("");
   const [form, setForm] = useState(emptyForm);
+  const submitButtonRef = useRef<HTMLButtonElement | null>(null);
+  const launchPrefillHandledRef = useRef(false);
 
   const patientOptions = useMemo(
     () => patients.filter((p) => p.patientCode && p.name).sort((a, b) => a.name.localeCompare(b.name)),
@@ -152,6 +173,7 @@ const OPD = () => {
           patient_code: v.patient_code || "",
           patient_id: v.patient_id || "",
           token_no: v.token_no || "",
+          payment_status: (v as any).payment_status || "Unpaid",
         }))
       );
     } catch (error: any) {
@@ -186,6 +208,45 @@ const OPD = () => {
     setEditingId(null);
     setPatientLookup("");
     setForm(emptyForm);
+  };
+
+  const fetchNextToken = async (visitDate: string) => {
+    try {
+      const res = await apiGet<{ token_no?: string }>(`/opd-visits?action=next_token&visit_date=${encodeURIComponent(visitDate)}`);
+      const token = String(res?.token_no || "").trim();
+      if (token) return token;
+    } catch {
+      // Fall back to client-side calculation from loaded visits.
+    }
+    return nextTokenFromVisits(visits, visitDate);
+  };
+
+  const openNewDialog = async () => {
+    const visitDate = todayIso();
+    const token = await fetchNextToken(visitDate);
+    setEditingId(null);
+    setPatientLookup("");
+    setForm({ ...emptyForm, visit_date: visitDate, token_no: token });
+    setOpen(true);
+  };
+
+  const openNewDialogForPatient = async (patient: PatientLite) => {
+    const visitDate = todayIso();
+    const token = await fetchNextToken(visitDate);
+    setEditingId(null);
+    setPatientLookup(getPatientOptionLabel(patient));
+    setForm({
+      ...emptyForm,
+      patient_code: patient.patientCode,
+      patient_id: patient.patientId,
+      patient_name: patient.name,
+      age: String(patient.age || ""),
+      gender: patient.gender || "Male",
+      location: patient.location || "General Medicine",
+      visit_date: visitDate,
+      token_no: token,
+    });
+    setOpen(true);
   };
 
   const getPatientOptionLabel = (p: PatientLite) => `${p.name} - ${p.patientCode}`;
@@ -227,6 +288,8 @@ const OPD = () => {
       return;
     }
 
+    const effectiveToken = form.token_no.trim() || (await fetchNextToken(form.visit_date || todayIso()));
+
     const payload = {
       patient_code: form.patient_code,
       patient_id: form.patient_id,
@@ -237,7 +300,7 @@ const OPD = () => {
       location: form.location,
       visit_date: form.visit_date,
       visit_time: form.visit_time.trim().toUpperCase(),
-      token_no: form.token_no.trim() || `TK-${Date.now().toString().slice(-4)}`,
+      token_no: effectiveToken,
       status: form.status,
     };
 
@@ -260,14 +323,24 @@ const OPD = () => {
 
   const openEdit = (v: OPDVisit) => {
     setEditingId(v.id);
-    const matched = patientOptions.find((p) => p.patientCode === v.patient_code);
+    const matched = patients.find((p) => {
+      const code = (p.patientCode || "").trim().toLowerCase();
+      const pid = (p.patientId || "").trim().toLowerCase();
+      const name = (p.name || "").trim().toLowerCase();
+      const visitCode = (v.patient_code || "").trim().toLowerCase();
+      const visitId = (v.patient_id || "").trim().toLowerCase();
+      const visitName = (v.patient_name || "").trim().toLowerCase();
+      return (code && code === visitCode) || (pid && pid === visitId) || (name && name === visitName);
+    });
+    const safeGender = matched?.gender || v.gender || "Male";
+    const safeAge = matched ? String(matched.age || "") : (Number.isFinite(v.age) && v.age > 0 ? String(v.age) : "");
     setPatientLookup(matched ? getPatientOptionLabel(matched) : `${v.patient_name} - ${v.patient_code}`);
     setForm({
       patient_code: v.patient_code,
       patient_id: v.patient_id,
       patient_name: v.patient_name,
-      age: String(v.age),
-      gender: v.gender,
+      age: safeAge,
+      gender: safeGender,
       doctor_name: v.doctor_name,
       location: v.location,
       visit_date: normalizeDate(v.visit_date),
@@ -277,6 +350,20 @@ const OPD = () => {
     });
     setOpen(true);
   };
+
+  useEffect(() => {
+    if (launchPrefillHandledRef.current) return;
+    if (!patientOptions.length) return;
+    const params = new URLSearchParams(location.search);
+    const action = (params.get("action") || "").trim().toLowerCase();
+    const patientCode = (params.get("patient_code") || "").trim().toLowerCase();
+    if (action !== "new" || !patientCode) return;
+
+    const patient = patientOptions.find((p) => (p.patientCode || "").trim().toLowerCase() === patientCode);
+    if (!patient) return;
+    launchPrefillHandledRef.current = true;
+    void openNewDialogForPatient(patient);
+  }, [location.search, patientOptions]);
 
   const handleDelete = async (visit: OPDVisit) => {
     const ok = window.confirm(`Delete OPD visit for ${visit.patient_name} (${visit.patient_code})?`);
@@ -308,7 +395,9 @@ const OPD = () => {
           <Input placeholder="Search Patient Code, token, doctor..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" />
         </div>
         <Dialog open={open} onOpenChange={(v) => (v ? setOpen(true) : closeDialog())}>
-          <DialogTrigger asChild><Button><Plus className="h-4 w-4 mr-1" /> Add OPD Visit</Button></DialogTrigger>
+          <DialogTrigger asChild>
+            <Button onClick={() => void openNewDialog()}><Plus className="h-4 w-4 mr-1" /> Add OPD Visit</Button>
+          </DialogTrigger>
           <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
             <DialogHeader><DialogTitle>{editingId ? "Edit OPD Visit" : "New OPD Visit"}</DialogTitle></DialogHeader>
             <div className="grid grid-cols-2 gap-3">
@@ -360,11 +449,30 @@ const OPD = () => {
                   placeholder="e.g. 10:30AM"
                 />
               </div>
-              <div><Label>Status</Label><Select value={form.status} onValueChange={(v: OPDVisit["status"]) => setForm({ ...form, status: v })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="Waiting">Waiting</SelectItem><SelectItem value="In Consultation">In Consultation</SelectItem><SelectItem value="Completed">Completed</SelectItem></SelectContent></Select></div>
+              <div>
+                <Label>Status</Label>
+                <Select value={form.status} onValueChange={(v: OPDVisit["status"]) => setForm({ ...form, status: v })}>
+                  <SelectTrigger
+                    onKeyDown={(e) => {
+                      if (e.key === "Tab" && !e.shiftKey) {
+                        e.preventDefault();
+                        submitButtonRef.current?.focus();
+                      }
+                    }}
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="Waiting">Waiting</SelectItem>
+                    <SelectItem value="In Consultation">In Consultation</SelectItem>
+                    <SelectItem value="Completed">Completed</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
             <DialogFooter>
               <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
-              <Button onClick={() => void handleSubmit()} disabled={submitting}>{submitting ? "Saving..." : editingId ? "Update Visit" : "Add Visit"}</Button>
+              <Button ref={submitButtonRef} onClick={() => void handleSubmit()} disabled={submitting}>{submitting ? "Saving..." : editingId ? "Update Visit" : "Add Visit"}</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
@@ -401,7 +509,12 @@ const OPD = () => {
                     <TableCell>{v.doctor_name}</TableCell>
                     <TableCell>{v.location}</TableCell>
                     <TableCell>{v.visit_date} · {v.visit_time}</TableCell>
-                    <TableCell><Badge className={statusColor(v.status)}>{v.status}</Badge></TableCell>
+                    <TableCell>
+                      <div className="flex items-center gap-2">
+                        <Badge className={statusColor(v.status)}>{v.status}</Badge>
+                        <Badge className={paymentStatusColor(v.payment_status)}>{v.payment_status || "Unpaid"}</Badge>
+                      </div>
+                    </TableCell>
                     <TableCell>
                       <div className="flex items-center gap-1">
                         <Button

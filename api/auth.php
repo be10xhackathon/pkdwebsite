@@ -54,6 +54,35 @@ function decrypt_password_text(string $encrypted): ?string {
   return $plain === false ? null : $plain;
 }
 
+function verify_user_password(string $storedPassword, string $inputPassword): bool {
+  // Preferred: AES encrypted "iv:cipher" format.
+  $decrypted = decrypt_password_text($storedPassword);
+  if ($decrypted !== null) {
+    return hash_equals($decrypted, $inputPassword);
+  }
+
+  // Backward compatibility: bcrypt hashes.
+  if (preg_match('/^\$2[aby]\$/', $storedPassword) === 1) {
+    return password_verify($inputPassword, $storedPassword);
+  }
+
+  // Backward compatibility: legacy plaintext storage.
+  return hash_equals($storedPassword, $inputPassword);
+}
+
+function migrate_password_if_legacy(PDO $pdo, int $userId, string $storedPassword, string $inputPassword): void {
+  // If it already decrypts with current key, nothing to do.
+  if (decrypt_password_text($storedPassword) !== null) return;
+
+  // Migrate plaintext/bcrypt legacy formats to current AES format after successful login.
+  $newEncrypted = encrypt_password_text($inputPassword);
+  $stmt = $pdo->prepare("UPDATE login_users SET password = :password WHERE id = :id");
+  $stmt->execute([
+    ":password" => $newEncrypted,
+    ":id" => $userId,
+  ]);
+}
+
 function ensure_auth_schema(PDO $pdo): void {
   $pdo->exec(
     "CREATE TABLE IF NOT EXISTS login_users (
@@ -169,12 +198,14 @@ try {
       exit;
     }
 
-    $decrypted = decrypt_password_text((string)$user["password"]);
-    if ($decrypted === null || !hash_equals($decrypted, $password)) {
+    $storedPassword = (string)($user["password"] ?? "");
+    if (!verify_user_password($storedPassword, $password)) {
       http_response_code(401);
       echo json_encode(["message" => "Invalid username or password."]);
       exit;
     }
+
+    migrate_password_if_legacy($pdo, (int)$user["id"], $storedPassword, $password);
 
     echo json_encode([
       "ok" => true,

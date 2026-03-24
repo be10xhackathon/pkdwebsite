@@ -37,8 +37,8 @@ const mainItems = [
 
 const secondaryItems = [
   { title: "Reports", url: "/reports", icon: FileText },
-  { title: "Settings", url: "/settings", icon: Settings },
   { title: "EHR/EMR", url: "/ehr-emr", icon: FileText },
+  { title: "Settings", url: "/settings", icon: Settings },
 ];
 
 export function AppSidebar() {

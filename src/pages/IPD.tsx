@@ -12,7 +12,7 @@ import { Search, Plus, BedDouble, AlertTriangle, UserCheck, Users, Pencil, Check
 import { toast } from "@/hooks/use-toast";
 import { isValidTenDigitPhone, toTenDigitPhone } from "@/lib/phone";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { nowInIST } from "@/lib/datetime";
 const DOCTORS_STORAGE_KEY = "pkd_doctors_v1";
 
@@ -44,6 +44,7 @@ interface IPDAdmission {
   admission_date: string;
   expected_discharge: string;
   status: string;
+  payment_status?: string;
   notes: string;
 }
 interface DoctorApiRow {
@@ -75,6 +76,7 @@ interface IPDAdmissionApiRow {
   admission_date: string;
   expected_discharge?: string;
   status: string;
+  payment_status?: string;
   notes?: string;
 }
 
@@ -140,6 +142,13 @@ const formatDateTime12 = (value: Date) => {
   return `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss} ${ampm}`;
 };
 
+const paymentStatusColor = (status?: string) => {
+  const s = String(status || "").trim().toLowerCase();
+  if (s === "paid") return "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300";
+  if (s === "partially paid" || s === "partial") return "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300";
+  return "bg-slate-100 text-slate-800 dark:bg-slate-900/30 dark:text-slate-300";
+};
+
 const parseDateTime = (value: string) => {
   const trimmed = value.trim();
   if (!trimmed) return null;
@@ -202,6 +211,7 @@ const plusDaysDateTime12 = (days: number) => {
 
 const IPD = () => {
   const navigate = useNavigate();
+  const location = useLocation();
   const [patients, setPatients] = useState<PatientLite[]>([]);
   const [doctorOptions, setDoctorOptions] = useState<string[]>([]);
   const [admissions, setAdmissions] = useState<IPDAdmission[]>([]);
@@ -213,6 +223,7 @@ const IPD = () => {
   const [patientLookup, setPatientLookup] = useState("");
   const [form, setForm] = useState(emptyForm);
   const patientLookupInputRef = useRef<HTMLInputElement | null>(null);
+  const launchPrefillHandledRef = useRef(false);
 
   const patientOptions = useMemo(
     () => patients.filter((p) => p.patientId && p.name).sort((a, b) => a.name.localeCompare(b.name)),
@@ -275,6 +286,35 @@ const IPD = () => {
   }, [open, editingId]);
 
   useEffect(() => {
+    if (launchPrefillHandledRef.current) return;
+    if (!patientOptions.length) return;
+    const params = new URLSearchParams(location.search);
+    const action = (params.get("action") || "").trim().toLowerCase();
+    const patientCode = (params.get("patient_code") || "").trim().toLowerCase();
+    if (action !== "new" || !patientCode) return;
+
+    const patient = patientOptions.find((p) => (p.patientCode || "").trim().toLowerCase() === patientCode);
+    if (!patient) return;
+
+    launchPrefillHandledRef.current = true;
+    setEditingId(null);
+    setPatientLookup(getPatientOptionLabel(patient));
+    setForm({
+      ...emptyForm,
+      patient_code: patient.patientCode || patient.patientId,
+      patient_id: patient.patientId,
+      patient_name: patient.name,
+      age: String(patient.age || ""),
+      gender: patient.gender || "Male",
+      contact: toTenDigitPhone(patient.mobile || ""),
+      location: patient.location || "General Medicine",
+      admission_date: nowDateTime12(),
+      expected_discharge: plusDaysDateTime12(2),
+    });
+    setOpen(true);
+  }, [location.search, patientOptions]);
+
+  useEffect(() => {
     const loadReferenceData = async () => {
       try {
         const [patientRows, doctorRows] = await Promise.all([
@@ -329,6 +369,7 @@ const IPD = () => {
           admission_date: normalizeDateTime(r.admission_date) || nowDateTime12(),
           expected_discharge: normalizeDateTime(r.expected_discharge),
           status: r.status || "Admitted",
+          payment_status: r.payment_status || "Unpaid",
           notes: r.notes || "",
         })) as IPDAdmission[];
         setAdmissions(mapped);
@@ -368,6 +409,7 @@ const IPD = () => {
         admission_date: normalizeDateTime(r.admission_date) || nowDateTime12(),
         expected_discharge: normalizeDateTime(r.expected_discharge),
         status: r.status || "Admitted",
+        payment_status: r.payment_status || "Unpaid",
         notes: r.notes || "",
       })) as IPDAdmission[];
       setAdmissions(mapped);
@@ -689,6 +731,7 @@ const IPD = () => {
                   <TableHead>Diagnosis</TableHead>
                   <TableHead>Doctor</TableHead>
                   <TableHead>Admitted</TableHead>
+                  <TableHead>Discharged</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead className="w-28"></TableHead>
                 </TableRow>
@@ -705,7 +748,13 @@ const IPD = () => {
                     <TableCell className="max-w-[180px] truncate">{a.diagnosis || "—"}</TableCell>
                     <TableCell>{a.treating_doctor}</TableCell>
                     <TableCell>{a.admission_date}</TableCell>
-                    <TableCell><Badge className={statusColor(a.status)}>{a.status}</Badge></TableCell>
+                    <TableCell>{a.expected_discharge || "—"}</TableCell>
+                    <TableCell>
+                      <div className="flex items-center gap-2">
+                        <Badge className={statusColor(a.status)}>{a.status}</Badge>
+                        <Badge className={paymentStatusColor(a.payment_status)}>{a.payment_status || "Unpaid"}</Badge>
+                      </div>
+                    </TableCell>
                     <TableCell>
                       <div className="flex items-center gap-1">
                         <Button

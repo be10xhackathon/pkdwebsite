@@ -21,10 +21,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Search, Plus, CalendarDays, Pencil, Trash2 } from "lucide-react";
+import { Search, Plus, CalendarDays, Pencil, Trash2, Stethoscope, BedDouble } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import { IST_TIMEZONE, todayISOInIST } from "@/lib/datetime";
+import { useNavigate } from "react-router-dom";
 
 type AppointmentStatus = "Confirmed" | "Pending" | "Cancelled";
 
@@ -106,6 +107,7 @@ const statusColor = (status: string) => {
 };
 
 const Appointments = () => {
+  const navigate = useNavigate();
   const editSaveButtonRef = useRef<HTMLButtonElement | null>(null);
   const addSaveButtonRef = useRef<HTMLButtonElement | null>(null);
   const [patients, setPatients] = useState<PatientLite[]>([]);
@@ -242,6 +244,8 @@ const Appointments = () => {
   }, [appointments]);
 
   const patientOptions = useMemo(() => patients, [patients]);
+  const getPatientCode = (appointment: Appointment) =>
+    (appointment.patient_id || patientByName.get((appointment.patient_name || "").toLowerCase())?.patientId || "").trim();
 
   const validate = () => {
     if (!form.patient_name.trim() || !form.doctor_name.trim() || !form.location || !form.date || !form.time || !form.type) {
@@ -494,6 +498,30 @@ const Appointments = () => {
                         </td>
                         <td className="px-4 py-3">
                           <div className="flex items-center justify-end gap-1">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7"
+                              title="Add OPD Visit"
+                              disabled={!getPatientCode(apt)}
+                              onClick={() =>
+                                navigate(`/opd?action=new&patient_code=${encodeURIComponent(getPatientCode(apt))}`)
+                              }
+                            >
+                              <Stethoscope className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7"
+                              title="Admit IPD Patient"
+                              disabled={!getPatientCode(apt)}
+                              onClick={() =>
+                                navigate(`/ipd?action=new&patient_code=${encodeURIComponent(getPatientCode(apt))}`)
+                              }
+                            >
+                              <BedDouble className="h-3.5 w-3.5" />
+                            </Button>
                             <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEditDialog(apt)}>
                               <Pencil className="h-3.5 w-3.5" />
                             </Button>

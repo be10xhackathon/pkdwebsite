@@ -18,6 +18,8 @@ interface DashboardLayoutProps {
 
 export function DashboardLayout({ children, title, subtitle }: DashboardLayoutProps) {
   const sessionUser = typeof window !== "undefined" ? (sessionStorage.getItem("pkd_auth_user") || "") : "";
+  const userFromGlobal = typeof window !== "undefined" ? ((window as any).LoggedInUser || "") : "";
+  const loggedInUser = (userFromGlobal || sessionUser || "").trim();
   const initialsFromSession = typeof window !== "undefined" ? (sessionStorage.getItem("pkd_auth_initials") || "") : "";
   const initialsFromGlobal = typeof window !== "undefined" ? ((window as any).LoggedInInitials || "") : "";
   const avatarInitials = (initialsFromGlobal || initialsFromSession || sessionUser.slice(0, 2) || "AD")
@@ -80,7 +82,9 @@ export function DashboardLayout({ children, title, subtitle }: DashboardLayoutPr
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  <DropdownMenuItem onClick={handleLogout}>Logout</DropdownMenuItem>
+                  <DropdownMenuItem onClick={handleLogout}>
+                    {`Logout ${loggedInUser}`}
+                  </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>

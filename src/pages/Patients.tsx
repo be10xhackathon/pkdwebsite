@@ -606,7 +606,7 @@ const Patients = () => {
                     <TableHead>Location</TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead className="hidden md:table-cell">Date</TableHead>
-                    <TableHead className="w-20">Actions</TableHead>
+                    <TableHead className="w-[220px]">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -638,8 +638,8 @@ const Patients = () => {
                       <TableCell className="hidden md:table-cell text-sm text-muted-foreground">
                         {patient.registered_date}
                       </TableCell>
-                      <TableCell>
-                        <div className="flex items-center gap-1">
+                      <TableCell className="whitespace-nowrap">
+                        <div className="flex items-center gap-1 flex-nowrap">
                           <Button
                             variant="ghost"
                             size="icon"

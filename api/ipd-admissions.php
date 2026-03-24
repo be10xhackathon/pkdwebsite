@@ -56,6 +56,31 @@ function bill_master_consultant_column(PDO $pdo): ?string {
   return null;
 }
 
+function latest_bill_status_map(PDO $pdo, string $column, array $values): array {
+  if (!table_exists($pdo, "bills_master")) return [];
+  if (!has_column($pdo, "bills_master", $column) || !has_column($pdo, "bills_master", "payment_status")) return [];
+  $clean = [];
+  foreach ($values as $v) {
+    $s = trim((string)$v);
+    if ($s !== "") $clean[$s] = true;
+  }
+  $keys = array_keys($clean);
+  if (!count($keys)) return [];
+  $quoted = array_map(fn($v) => $pdo->quote($v), $keys);
+  $sql = "SELECT {$column} AS key_value, payment_status, bill_date, bill_id
+          FROM bills_master
+          WHERE {$column} IN (" . implode(",", $quoted) . ")
+          ORDER BY bill_date DESC, bill_id DESC";
+  $rows = $pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC);
+  $map = [];
+  foreach ($rows as $r) {
+    $k = trim((string)($r["key_value"] ?? ""));
+    if ($k === "" || isset($map[$k])) continue;
+    $map[$k] = trim((string)($r["payment_status"] ?? "")) ?: "Unpaid";
+  }
+  return $map;
+}
+
 function next_bill_no(PDO $pdo): string {
   $prefix = "PKD/" . date("Ym") . "/";
   $seqStmt = $pdo->query(
@@ -593,7 +618,34 @@ if ($method === "GET") {
       LIMIT {$limit}
     ";
     $stmt = $pdo->query($sql);
-    echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC));
+    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+    $paymentById = [];
+    $paymentByPatientCode = [];
+    $ipdLinkCol = bill_master_ipd_link_column($pdo);
+    if ($ipdLinkCol !== null) {
+      $ipdIds = array_map(fn($r) => trim((string)($r["id"] ?? "")), $rows);
+      $paymentById = latest_bill_status_map($pdo, $ipdLinkCol, $ipdIds);
+    }
+    if (has_column($pdo, "bills_master", "patient_code")) {
+      $patientCodes = array_map(fn($r) => trim((string)($r["patient_code"] ?? "")), $rows);
+      $paymentByPatientCode = latest_bill_status_map($pdo, "patient_code", $patientCodes);
+    }
+
+    foreach ($rows as &$r) {
+      $idVal = trim((string)($r["id"] ?? ""));
+      $pc = trim((string)($r["patient_code"] ?? ""));
+      if ($idVal !== "" && isset($paymentById[$idVal])) {
+        $r["payment_status"] = $paymentById[$idVal];
+      } elseif ($pc !== "" && isset($paymentByPatientCode[$pc])) {
+        $r["payment_status"] = $paymentByPatientCode[$pc];
+      } else {
+        $r["payment_status"] = "Unpaid";
+      }
+    }
+    unset($r);
+
+    echo json_encode($rows);
     exit;
   } catch (Throwable $e) {
     http_response_code(500);

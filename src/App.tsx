@@ -24,6 +24,7 @@ declare global {
   interface Window {
     LoggedInUser?: string;
     LoggedInInitials?: string;
+    LoginType?: string;
   }
 }
 
@@ -63,12 +64,15 @@ const App = () => {
   useEffect(() => {
     const sessionUser = sessionStorage.getItem("pkd_auth_user") || "";
     const sessionInitials = sessionStorage.getItem("pkd_auth_initials") || "";
+    const sessionLoginType = sessionStorage.getItem("pkd_auth_login_type") || "";
     if (isAuthenticated && sessionUser) {
       window.LoggedInUser = sessionUser;
       window.LoggedInInitials = sessionInitials;
+      window.LoginType = sessionLoginType;
     } else {
       window.LoggedInUser = "";
       window.LoggedInInitials = "";
+      window.LoginType = "";
     }
   }, [isAuthenticated]);
 
@@ -77,8 +81,10 @@ const App = () => {
       sessionStorage.removeItem("pkd_auth_ok");
       sessionStorage.removeItem("pkd_auth_user");
       sessionStorage.removeItem("pkd_auth_initials");
+      sessionStorage.removeItem("pkd_auth_login_type");
       window.LoggedInUser = "";
       window.LoggedInInitials = "";
+      window.LoginType = "";
       setIsAuthenticated(false);
       setPassword("");
       setError("");
@@ -101,7 +107,7 @@ const App = () => {
     setLoginLoading(true);
     setError("");
     try {
-      const resp = await apiPost<{ user?: { initials?: string } }>("/auth", {
+      const resp = await apiPost<{ user?: { initials?: string; login_type?: string } }>("/auth", {
         action: "login",
         username: user,
         password,
@@ -110,11 +116,14 @@ const App = () => {
         .trim()
         .toUpperCase()
         .slice(0, 4);
+      const loginType = (resp?.user?.login_type || "").trim();
       sessionStorage.setItem("pkd_auth_ok", "1");
       sessionStorage.setItem("pkd_auth_user", user);
       sessionStorage.setItem("pkd_auth_initials", initials);
+      sessionStorage.setItem("pkd_auth_login_type", loginType);
       window.LoggedInUser = user;
       window.LoggedInInitials = initials;
+      window.LoginType = loginType;
       setLoginAttemptsLeft(MAX_LOGIN_ATTEMPTS);
       setIsAuthenticated(true);
     } catch (e: any) {

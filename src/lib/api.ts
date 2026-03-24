@@ -5,6 +5,8 @@ const normalizedBasePath = (() => {
 })();
 
 const withBasePath = (path: string) => {
+  // API is hosted at domain root (/api/*), not under /pkdnursing.
+  if (path.startsWith("/api/")) return path;
   if (!normalizedBasePath) return path;
   if (path.startsWith("http://") || path.startsWith("https://")) return path;
   if (path.startsWith(normalizedBasePath + "/")) return path;
