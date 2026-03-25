@@ -22,7 +22,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Search, Plus, Pencil, Trash2, FileText } from "lucide-react";
+import { Search, Plus, Pencil, Trash2, FileText, CalendarPlus } from "lucide-react";
 import {
   Table,
   TableBody,
@@ -38,6 +38,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toTenDigitPhone } from "@/lib/phone";
 import { IST_TIMEZONE, todayISOInIST } from "@/lib/datetime";
+import { useNavigate } from "react-router-dom";
 
 type PatientStatus = "Admitted" | "Outpatient" | "Discharged";
 type PatientGender = "Male" | "Female" | "Other";
@@ -72,6 +73,16 @@ interface JournalPatientLookup {
   patient_name: string;
 }
 
+interface OPDVisitLookup {
+  patient_code?: string;
+  visit_date?: string;
+}
+
+interface IPDAdmissionLookup {
+  patient_code?: string;
+  admission_date?: string;
+}
+
 const statusColor = (status: string) => {
   switch (status) {
     case "Admitted":
@@ -99,6 +110,7 @@ const fetchPatients = async (): Promise<Patient[]> => {
 };
 
 const Patients = () => {
+  const navigate = useNavigate();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | PatientStatus>("all");
   const [addOpen, setAddOpen] = useState(false);
@@ -128,6 +140,20 @@ const Patients = () => {
   const { data: journalPatientLookup = [] } = useQuery({
     queryKey: ["journal-patient-lookup"],
     queryFn: () => apiGet<JournalPatientLookup[]>("/patient-journal?lookup=patients&limit=1000"),
+  });
+  const { data: opdVisitsLookup = [] } = useQuery({
+    queryKey: ["patients-opd-lookup"],
+    queryFn: async () => {
+      const data = await apiGet<OPDVisitLookup[] | { rows?: OPDVisitLookup[] }>("/opd-visits?limit=1000");
+      return Array.isArray(data) ? data : Array.isArray(data?.rows) ? data.rows : [];
+    },
+  });
+  const { data: ipdAdmissionsLookup = [] } = useQuery({
+    queryKey: ["patients-ipd-lookup"],
+    queryFn: async () => {
+      const data = await apiGet<IPDAdmissionLookup[] | { rows?: IPDAdmissionLookup[] }>("/ipd-admissions?limit=1000");
+      return Array.isArray(data) ? data : Array.isArray(data?.rows) ? data.rows : [];
+    },
   });
 
   const addMutation = useMutation({
@@ -212,6 +238,31 @@ const Patients = () => {
         .filter(Boolean)
         .sort((a, b) => a.localeCompare(b)),
     [journalPatientLookup]
+  );
+  const todayIso = useMemo(() => todayISOInIST(), []);
+  const toDateOnly = (value: string | undefined) => {
+    const match = (value || "").match(/^(\d{4}-\d{2}-\d{2})/);
+    return match?.[1] || "";
+  };
+  const opdPatientCodesToday = useMemo(
+    () =>
+      new Set(
+        opdVisitsLookup
+          .filter((row) => toDateOnly(row.visit_date) === todayIso)
+          .map((row) => (row.patient_code || "").trim())
+          .filter(Boolean)
+      ),
+    [opdVisitsLookup, todayIso]
+  );
+  const ipdPatientCodesToday = useMemo(
+    () =>
+      new Set(
+        ipdAdmissionsLookup
+          .filter((row) => toDateOnly(row.admission_date) === todayIso)
+          .map((row) => (row.patient_code || "").trim())
+          .filter(Boolean)
+      ),
+    [ipdAdmissionsLookup, todayIso]
   );
 
   const filtered = useMemo(() => {
@@ -610,7 +661,11 @@ const Patients = () => {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {filtered.map((patient) => (
+                  {filtered.map((patient) => {
+                    const patientCode = (patient.patient_code || "").trim();
+                    const hasOpdToday = opdPatientCodesToday.has(patientCode);
+                    const hasIpdToday = ipdPatientCodesToday.has(patientCode);
+                    return (
                     <TableRow key={patient.id} className="hover:bg-muted/30">
                       <TableCell className="text-sm">{patient.patient_code}</TableCell>
                       <TableCell>
@@ -644,6 +699,37 @@ const Patients = () => {
                             variant="ghost"
                             size="icon"
                             className="h-8 w-8"
+                            title={hasOpdToday ? "OPD visit already exists for today" : "Add OPD Visit"}
+                            disabled={hasOpdToday}
+                            onClick={() => navigate(`/opd?action=new&patient_code=${encodeURIComponent(patientCode)}`)}
+                          >
+                            <Stethoscope className="h-4 w-4" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8"
+                            title={hasIpdToday ? "IPD admission already exists for today" : "Admit IPD Patient"}
+                            disabled={hasIpdToday}
+                            onClick={() => navigate(`/ipd?action=new&patient_code=${encodeURIComponent(patientCode)}`)}
+                          >
+                            <BedDouble className="h-4 w-4" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8"
+                            title="New Appointment"
+                            onClick={() =>
+                              navigate(`/appointments?action=new&patient_code=${encodeURIComponent(patientCode)}`)
+                            }
+                          >
+                            <CalendarPlus className="h-4 w-4" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8"
                             title="Journal"
                             onClick={() => void openJournal(patient)}
                           >
@@ -664,7 +750,8 @@ const Patients = () => {
                         </div>
                       </TableCell>
                     </TableRow>
-                  ))}
+                    );
+                  })}
                 </TableBody>
               </Table>
             )}

@@ -615,7 +615,7 @@ const Billing = () => {
   const baseAdvanceAmount = Number(selectedBill?.advance_payment || 0) || 0;
   const currentAdvanceAmount = Number(advanceAmount) || 0;
   const canPrintAdvance = currentAdvanceAmount > 0 && Math.abs(currentAdvanceAmount - baseAdvanceAmount) > 0.0001;
-  const disableAdjustments = totalPayableInDetails <= 0;
+  const disableAdjustments = String(currentPaymentStatus || "").toLowerCase() === "paid";
   const isInsuranceMode = String(paymentMode || "").toLowerCase() === "insurance";
   const isUpiMode = String(paymentMode || "").toLowerCase() === "upi";
   const paymentAmount = Number(paymentValue) || 0;
@@ -802,12 +802,15 @@ const Billing = () => {
       setSaving(true);
       const creatingFromNewBill = mode === "create" && isNewBillSelected;
       if (mode === "update") {
+        const isIpdBill = String(billType || "").trim().toUpperCase() === "IPD";
+        const isPaid = String(currentPaymentStatus || "").trim().toLowerCase() === "paid";
+        const skipAmountValidation = isIpdBill && !isPaid;
         const paymentEntry = Number(paymentValue) || 0;
         const effectiveHasChanges = hasBillingChanges || paymentEntry > 0;
         if (paymentEntry > 0 && !hasBillingChanges) {
           setHasBillingChanges(true);
         }
-        if (totalPayableRaw < 0) {
+        if (!skipAmountValidation && totalPayableRaw < 0) {
           const discount = Number(extraDiscount) || 0;
           const advance = Number(advanceAmount) || 0;
           const paid = Number(paidAmount) || 0;
@@ -827,7 +830,7 @@ const Billing = () => {
           }
           return { ok: false as const, latestBill: null as BillMasterRow | null };
         }
-        if (totalPayableInDetails < 0) {
+        if (!skipAmountValidation && totalPayableInDetails < 0) {
           window.alert("Discount Amount cannot be greater than amount payable.");
           setTimeout(() => {
             discountAmountRef.current?.focus();
@@ -1091,6 +1094,7 @@ const Billing = () => {
     const netAmount = isAdvanceOnlyPrint
       ? subtotalAmount
       : (Number(billForPrint?.total_amount ?? (subtotalAmount - discountAmount + roundOffAmount)) || 0);
+    const advanceAmountValue = Number(billForPrint?.advance_payment ?? advanceAmount ?? 0) || 0;
     const amountPaidValue = Number(billForPrint?.paid_amount ?? paidAmount ?? 0) || 0;
     const balanceAmountValue = isAdvanceOnlyPrint
       ? Math.max(0, netAmount - amountPaidValue)
@@ -1112,7 +1116,7 @@ const Billing = () => {
     const summaryRowsHtml = isAdvanceOnlyPrint
       ? `
                   <tr>
-                    <td class="label">Total Amount</td>
+                    <td class="label">Advance Amount</td>
                     <td class="colon">:</td>
                     <td class="value">${money(subtotalAmount)}</td>
                   </tr>
@@ -1133,6 +1137,15 @@ const Billing = () => {
                     <td class="colon">:</td>
                     <td class="value">${money(netAmount)}</td>
                   </tr>
+                  ${
+                    isIpdLayout
+                      ? `<tr>
+                    <td class="label">Advance Amount</td>
+                    <td class="colon">:</td>
+                    <td class="value">${money(advanceAmountValue)}</td>
+                  </tr>`
+                      : ""
+                  }
                   <tr>
                     <td class="label">Amount Paid</td>
                     <td class="colon">:</td>
@@ -1861,7 +1874,7 @@ Pollachi-642001.
                     size="icon"
                     title="Print"
                     aria-label="Print Advance"
-                    disabled={!canPrintAdvance || disableAdjustments}
+                    disabled={!canPrintAdvance}
                     onClick={handleAdvancePrint}
                   >
                     <Printer className="h-4 w-4" />
@@ -1884,6 +1897,9 @@ Pollachi-642001.
                     setHasBillingChanges(true);
                   }}
                   onBlur={() => {
+                    const isIpdBill = String(billType || "").trim().toUpperCase() === "IPD";
+                    const isPaid = String(currentPaymentStatus || "").trim().toLowerCase() === "paid";
+                    if (isIpdBill && !isPaid) return;
                     const discount = Number(extraDiscount) || 0;
                     const advance = Number(advanceAmount) || 0;
                     const paid = Number(paidAmount) || 0;

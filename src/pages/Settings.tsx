@@ -5,7 +5,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
-import { Save, Pencil, Trash2 } from "lucide-react";
+import { Save, Pencil, Trash2, X } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 import { toTenDigitPhone } from "@/lib/phone";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
@@ -72,6 +72,7 @@ const Settings = () => {
   const [servicesSavingId, setServicesSavingId] = useState<number | string | null>(null);
   const [servicesDeletingId, setServicesDeletingId] = useState<number | string | null>(null);
   const [editingServiceKeys, setEditingServiceKeys] = useState<string[]>([]);
+  const [serviceOriginalByKey, setServiceOriginalByKey] = useState<Record<string, ServiceConfigRow>>({});
   const [pendingFocusRowKey, setPendingFocusRowKey] = useState<string | null>(null);
   const serviceCodeInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [userRows, setUserRows] = useState<LoginUserRow[]>([]);
@@ -79,6 +80,7 @@ const Settings = () => {
   const [usersSavingId, setUsersSavingId] = useState<number | string | null>(null);
   const [usersDeletingId, setUsersDeletingId] = useState<number | string | null>(null);
   const [editingUserKeys, setEditingUserKeys] = useState<string[]>([]);
+  const [userOriginalByKey, setUserOriginalByKey] = useState<Record<string, LoginUserRow>>({});
   const [canEditSettings, setCanEditSettings] = useState<boolean>(() => isAdminLoginType());
 
   useEffect(() => {
@@ -115,6 +117,7 @@ const Settings = () => {
       }));
       setServiceRows(mapped);
       setEditingServiceKeys([]);
+      setServiceOriginalByKey({});
     } catch (error: any) {
       toast({
         title: "Failed to load services",
@@ -150,6 +153,7 @@ const Settings = () => {
       }));
       setUserRows(mapped);
       setEditingUserKeys([]);
+      setUserOriginalByKey({});
     } catch (error: any) {
       toast({
         title: "Failed to load users",
@@ -187,6 +191,16 @@ const Settings = () => {
   const setServiceRowEditing = (row: ServiceConfigRow, index: number, editing: boolean) => {
     if (!canEditSettings) return;
     const key = getServiceRowKey(row, index);
+    if (editing) {
+      setServiceOriginalByKey((prev) => (prev[key] ? prev : { ...prev, [key]: { ...row } }));
+    } else {
+      setServiceOriginalByKey((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }
     setEditingServiceKeys((prev) => {
       if (editing) {
         if (prev.includes(key)) return prev;
@@ -194,6 +208,27 @@ const Settings = () => {
       }
       return prev.filter((k) => k !== key);
     });
+  };
+
+  const handleCancelServiceRow = (row: ServiceConfigRow, index: number) => {
+    if (!canEditSettings) return;
+    const key = getServiceRowKey(row, index);
+    if (row.is_new || !row.original_id) {
+      setServiceRows((prev) => prev.filter((_, idx) => idx !== index));
+      setEditingServiceKeys((prev) => prev.filter((k) => k !== key));
+      setServiceOriginalByKey((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      return;
+    }
+    const original = serviceOriginalByKey[key];
+    if (original) {
+      setServiceRows((prev) => prev.map((r, idx) => (idx === index ? { ...original } : r)));
+    }
+    setServiceRowEditing(row, index, false);
   };
 
   const upsertServiceRow = async (row: ServiceConfigRow) => {
@@ -225,7 +260,11 @@ const Settings = () => {
     if (row.is_new || !row.original_id) {
       await apiPost("/services", payload);
     } else {
-      await apiPut(`/services/${row.original_id}`, payload);
+      await apiPost("/services", {
+        ...payload,
+        _method: "PUT",
+        id: Number(row.original_id),
+      });
     }
   };
 
@@ -265,7 +304,10 @@ const Settings = () => {
 
     setServicesDeletingId(row.original_id);
     try {
-      await apiDelete(`/services/${row.original_id}`);
+      await apiPost("/services", {
+        _method: "DELETE",
+        id: Number(row.original_id),
+      });
       toast({ title: "Service deleted", description: `${row.service_name || row.service_code} deleted.` });
       await loadServices();
     } catch (error: any) {
@@ -320,6 +362,16 @@ const Settings = () => {
   const setUserRowEditing = (row: LoginUserRow, index: number, editing: boolean) => {
     if (!canEditSettings) return;
     const key = getUserRowKey(row, index);
+    if (editing) {
+      setUserOriginalByKey((prev) => (prev[key] ? prev : { ...prev, [key]: { ...row } }));
+    } else {
+      setUserOriginalByKey((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }
     setEditingUserKeys((prev) => {
       if (editing) {
         if (prev.includes(key)) return prev;
@@ -327,6 +379,27 @@ const Settings = () => {
       }
       return prev.filter((k) => k !== key);
     });
+  };
+
+  const handleCancelUserRow = (row: LoginUserRow, index: number) => {
+    if (!canEditSettings) return;
+    const key = getUserRowKey(row, index);
+    if (row.is_new || !row.original_id) {
+      setUserRows((prev) => prev.filter((_, idx) => idx !== index));
+      setEditingUserKeys((prev) => prev.filter((k) => k !== key));
+      setUserOriginalByKey((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      return;
+    }
+    const original = userOriginalByKey[key];
+    if (original) {
+      setUserRows((prev) => prev.map((r, idx) => (idx === index ? { ...original } : r)));
+    }
+    setUserRowEditing(row, index, false);
   };
 
   const upsertUserRow = async (row: LoginUserRow) => {
@@ -502,6 +575,16 @@ const Settings = () => {
                                   <Button type="button" variant="ghost" size="icon" title="Save" disabled={!canEditSettings || !isEditingRow || isSavingRow || isDeletingRow} onClick={() => void handleSaveUserRow(row, index)}>
                                     <Save className="h-4 w-4" />
                                   </Button>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    title="Cancel"
+                                    disabled={!canEditSettings || !isEditingRow || isSavingRow || isDeletingRow}
+                                    onClick={() => handleCancelUserRow(row, index)}
+                                  >
+                                    <X className="h-4 w-4" />
+                                  </Button>
                                   <Button type="button" variant="ghost" size="icon" title="Delete" className="text-destructive hover:text-destructive" disabled={!canEditSettings || isSavingRow || isDeletingRow} onClick={() => void handleDeleteUserRow(row)}>
                                     <Trash2 className="h-4 w-4" />
                                   </Button>
@@ -618,6 +701,16 @@ const Settings = () => {
                                   onClick={() => void handleSaveServiceRow(row, index)}
                                 >
                                   <Save className="h-4 w-4" />
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  title="Cancel"
+                                  disabled={!canEditSettings || !isEditingRow || isSavingRow || isDeletingRow}
+                                  onClick={() => handleCancelServiceRow(row, index)}
+                                >
+                                  <X className="h-4 w-4" />
                                 </Button>
                                 <Button
                                   type="button"

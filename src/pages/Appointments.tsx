@@ -25,7 +25,7 @@ import { Search, Plus, CalendarDays, Pencil, Trash2, Stethoscope, BedDouble } fr
 import { toast } from "@/hooks/use-toast";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import { IST_TIMEZONE, todayISOInIST } from "@/lib/datetime";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 
 type AppointmentStatus = "Confirmed" | "Pending" | "Cancelled";
 
@@ -62,6 +62,21 @@ const formatDateDdMmYyyy = (value: string) => {
   if (!yyyy || !mm || !dd) return value || "—";
   return `${dd}-${mm}-${yyyy}`;
 };
+const timeSortValue = (value: string) => {
+  const text = String(value || "").trim().toUpperCase();
+  const m = text.match(/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?$/);
+  if (!m) return Number.MAX_SAFE_INTEGER;
+  let hour = Number(m[1] || 0);
+  const minute = Number(m[2] || 0);
+  const meridian = m[3] || "";
+  if (meridian === "AM") {
+    if (hour === 12) hour = 0;
+  } else if (meridian === "PM") {
+    if (hour < 12) hour += 12;
+  }
+  if (!Number.isFinite(hour) || !Number.isFinite(minute)) return Number.MAX_SAFE_INTEGER;
+  return hour * 60 + minute;
+};
 
 interface PatientLite {
   patientId: string;
@@ -94,8 +109,22 @@ interface AppointmentApiResponse {
   rows?: AppointmentApiRow[];
 }
 
+interface OPDVisitLookup {
+  patient_code?: string;
+  visit_date?: string;
+}
+
+interface IPDAdmissionLookup {
+  patient_code?: string;
+  admission_date?: string;
+}
+
 const uniqueNonEmpty = (values: string[]) =>
   [...new Set(values.map((v) => v.trim()).filter(Boolean))];
+const toDateOnly = (value: string | undefined) => {
+  const match = (value || "").match(/^(\d{4}-\d{2}-\d{2})/);
+  return match?.[1] || "";
+};
 
 const statusColor = (status: string) => {
   switch (status) {
@@ -108,12 +137,15 @@ const statusColor = (status: string) => {
 
 const Appointments = () => {
   const navigate = useNavigate();
+  const location = useLocation();
   const editSaveButtonRef = useRef<HTMLButtonElement | null>(null);
   const addSaveButtonRef = useRef<HTMLButtonElement | null>(null);
   const [patients, setPatients] = useState<PatientLite[]>([]);
   const [doctorOptions, setDoctorOptions] = useState<string[]>([]);
   const [locationOptions, setLocationOptions] = useState<string[]>([]);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [opdVisitsLookup, setOpdVisitsLookup] = useState<OPDVisitLookup[]>([]);
+  const [ipdAdmissionsLookup, setIpdAdmissionsLookup] = useState<IPDAdmissionLookup[]>([]);
   const [loadingAppointments, setLoadingAppointments] = useState(true);
   const [referencesLoaded, setReferencesLoaded] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -134,11 +166,34 @@ const Appointments = () => {
   });
 
   const patientByName = useMemo(() => new Map(patients.map((p) => [p.name.toLowerCase(), p])), [patients]);
+  const todayIso = useMemo(() => todayISO(), []);
+  const opdPatientCodesToday = useMemo(
+    () =>
+      new Set(
+        opdVisitsLookup
+          .filter((row) => toDateOnly(row.visit_date) === todayIso)
+          .map((row) => (row.patient_code || "").trim())
+          .filter(Boolean)
+      ),
+    [opdVisitsLookup, todayIso]
+  );
+  const ipdPatientCodesToday = useMemo(
+    () =>
+      new Set(
+        ipdAdmissionsLookup
+          .filter((row) => toDateOnly(row.admission_date) === todayIso)
+          .map((row) => (row.patient_code || "").trim())
+          .filter(Boolean)
+      ),
+    [ipdAdmissionsLookup, todayIso]
+  );
 
   const loadReferenceDataFromDb = async () => {
-    const [patientResult, doctorResult] = await Promise.allSettled([
+    const [patientResult, doctorResult, opdResult, ipdResult] = await Promise.allSettled([
       apiGet<PatientApiRow[]>("/patients"),
       apiGet<DoctorApiRow[]>("/doctors"),
+      apiGet<OPDVisitLookup[] | { rows?: OPDVisitLookup[] }>("/opd-visits?limit=1000"),
+      apiGet<IPDAdmissionLookup[] | { rows?: IPDAdmissionLookup[] }>("/ipd-admissions?limit=1000"),
     ]);
 
     if (patientResult.status === "rejected") {
@@ -169,6 +224,15 @@ const Appointments = () => {
       });
     } else {
       setDoctorOptions(uniqueNonEmpty((doctorResult.value || []).map((d) => d.name || "")));
+    }
+
+    if (opdResult.status === "fulfilled") {
+      const rows = opdResult.value;
+      setOpdVisitsLookup(Array.isArray(rows) ? rows : Array.isArray(rows?.rows) ? rows.rows : []);
+    }
+    if (ipdResult.status === "fulfilled") {
+      const rows = ipdResult.value;
+      setIpdAdmissionsLookup(Array.isArray(rows) ? rows : Array.isArray(rows?.rows) ? rows.rows : []);
     }
 
     setReferencesLoaded(true);
@@ -206,9 +270,12 @@ const Appointments = () => {
         status: ((a.status as AppointmentStatus) || "Pending"),
       } as Appointment;
     }).sort((left, right) => {
-      const leftDate = Date.parse(`${toDateInputValue(left.appointment_date)} ${left.appointment_time || "00:00"}`);
-      const rightDate = Date.parse(`${toDateInputValue(right.appointment_date)} ${right.appointment_time || "00:00"}`);
-      return rightDate - leftDate;
+      const doctorCmp = (left.doctor_name || "").localeCompare(right.doctor_name || "", undefined, { sensitivity: "base" });
+      if (doctorCmp !== 0) return doctorCmp;
+      const leftDate = toDateInputValue(left.appointment_date || "");
+      const rightDate = toDateInputValue(right.appointment_date || "");
+      if (leftDate !== rightDate) return rightDate.localeCompare(leftDate);
+      return timeSortValue(left.appointment_time) - timeSortValue(right.appointment_time);
     });
 
     setAppointments(mapped);
@@ -224,7 +291,30 @@ const Appointments = () => {
     void loadAppointmentsFromDb();
   }, [referencesLoaded]);
 
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if ((params.get("action") || "").toLowerCase() !== "new") return;
+    const patientCode = (params.get("patient_code") || "").trim();
+    if (patientCode && !referencesLoaded) return;
+    resetForm();
+    if (patientCode) {
+      const selectedPatient = patients.find((p) => p.patientId.toLowerCase() === patientCode.toLowerCase());
+      if (selectedPatient) {
+        setForm((f) => ({
+          ...f,
+          patient_id: selectedPatient.patientId,
+          patient_name: selectedPatient.name,
+          location: selectedPatient.location || "",
+        }));
+      }
+    }
+    setOpen(true);
+    navigate("/appointments", { replace: true });
+  }, [location.search, navigate, referencesLoaded, patients]);
+
   const filtered = appointments.filter((a) => {
+    const appointmentDate = toDateInputValue(a.appointment_date || "");
+    if (appointmentDate < todayISO()) return false;
     const q = search.toLowerCase();
     const matchesSearch =
       a.patient_name.toLowerCase().includes(q) ||
@@ -481,7 +571,12 @@ const Appointments = () => {
                     </tr>
                   </thead>
                   <tbody className="[&>tr:nth-child(odd)]:bg-sky-50 [&>tr:nth-child(even)]:bg-slate-100">
-                    {filtered.map((apt) => (
+                    {filtered.map((apt) => {
+                      const patientCode = getPatientCode(apt);
+                      const hasPatientCode = Boolean(patientCode);
+                      const hasOpdToday = hasPatientCode && opdPatientCodesToday.has(patientCode);
+                      const hasIpdToday = hasPatientCode && ipdPatientCodesToday.has(patientCode);
+                      return (
                       <tr key={apt.id} className="border-b last:border-b-0 hover:bg-muted/30">
                         <td className="px-4 py-3">{apt.id || "—"}</td>
                         <td className="px-4 py-3">{apt.patient_id || "—"}</td>
@@ -502,10 +597,14 @@ const Appointments = () => {
                               variant="ghost"
                               size="icon"
                               className="h-7 w-7"
-                              title="Add OPD Visit"
-                              disabled={!getPatientCode(apt)}
+                              title={!hasPatientCode ? "Patient code missing" : hasOpdToday ? "OPD visit already exists for today" : "Add OPD Visit"}
+                              disabled={!hasPatientCode || hasOpdToday}
                               onClick={() =>
-                                navigate(`/opd?action=new&patient_code=${encodeURIComponent(getPatientCode(apt))}`)
+                                navigate(
+                                  `/opd?action=new&patient_code=${encodeURIComponent(patientCode)}&doctor_name=${encodeURIComponent(
+                                    apt.doctor_name || ""
+                                  )}`
+                                )
                               }
                             >
                               <Stethoscope className="h-3.5 w-3.5" />
@@ -514,10 +613,14 @@ const Appointments = () => {
                               variant="ghost"
                               size="icon"
                               className="h-7 w-7"
-                              title="Admit IPD Patient"
-                              disabled={!getPatientCode(apt)}
+                              title={!hasPatientCode ? "Patient code missing" : hasIpdToday ? "IPD admission already exists for today" : "Admit IPD Patient"}
+                              disabled={!hasPatientCode || hasIpdToday}
                               onClick={() =>
-                                navigate(`/ipd?action=new&patient_code=${encodeURIComponent(getPatientCode(apt))}`)
+                                navigate(
+                                  `/ipd?action=new&patient_code=${encodeURIComponent(patientCode)}&doctor_name=${encodeURIComponent(
+                                    apt.doctor_name || ""
+                                  )}`
+                                )
                               }
                             >
                               <BedDouble className="h-3.5 w-3.5" />
@@ -531,7 +634,8 @@ const Appointments = () => {
                           </div>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

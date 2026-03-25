@@ -84,8 +84,6 @@ const emptyForm = {
   patient_code: "",
   patient_id: "",
   patient_name: "",
-  age: "",
-  gender: "Male",
   contact: "",
   ward: "General",
   bed_number: "",
@@ -264,8 +262,6 @@ const IPD = () => {
       patient_code: first.patientCode || first.patientId,
       patient_id: first.patientId,
       patient_name: first.name,
-      age: String(first.age),
-      gender: first.gender || "Male",
       contact: toTenDigitPhone(first.mobile || ""),
       location: first.location || f.location,
     }));
@@ -291,6 +287,7 @@ const IPD = () => {
     const params = new URLSearchParams(location.search);
     const action = (params.get("action") || "").trim().toLowerCase();
     const patientCode = (params.get("patient_code") || "").trim().toLowerCase();
+    const doctorName = (params.get("doctor_name") || "").trim();
     if (action !== "new" || !patientCode) return;
 
     const patient = patientOptions.find((p) => (p.patientCode || "").trim().toLowerCase() === patientCode);
@@ -304,10 +301,9 @@ const IPD = () => {
       patient_code: patient.patientCode || patient.patientId,
       patient_id: patient.patientId,
       patient_name: patient.name,
-      age: String(patient.age || ""),
-      gender: patient.gender || "Male",
       contact: toTenDigitPhone(patient.mobile || ""),
       location: patient.location || "General Medicine",
+      treating_doctor: doctorName,
       admission_date: nowDateTime12(),
       expected_discharge: plusDaysDateTime12(2),
     });
@@ -425,8 +421,8 @@ const IPD = () => {
   };
 
   const handleSubmit = async () => {
-    if (!form.patient_id || !form.patient_name || !form.treating_doctor || !form.age) {
-      toast({ title: "Missing fields", description: "Patient ID, name, age and doctor are required.", variant: "destructive" });
+    if (!form.patient_id || !form.patient_name || !form.treating_doctor) {
+      toast({ title: "Missing fields", description: "Patient ID, name and doctor are required.", variant: "destructive" });
       return;
     }
     if (!form.patient_code && !patients.some((p) => p.patientId === form.patient_id)) {
@@ -452,8 +448,6 @@ const IPD = () => {
         patient_code: form.patient_code.trim(),
         patient_id: form.patient_id.trim(),
         patient_name: form.patient_name.trim(),
-        age: Number.parseInt(form.age, 10),
-        gender: form.gender,
         contact: form.contact.trim(),
         ward: form.ward,
         bed_number: form.bed_number.trim(),
@@ -498,8 +492,6 @@ const IPD = () => {
       patient_code: a.patient_code || matchedPatient?.patientCode || "",
       patient_id: a.patient_id,
       patient_name: a.patient_name,
-      age: String(a.age),
-      gender: a.gender,
       contact: a.contact,
       ward: a.ward,
       bed_number: a.bed_number,
@@ -621,8 +613,6 @@ const IPD = () => {
                       patient_code: selected.patientCode || selected.patientId,
                       patient_id: selected.patientId,
                       patient_name: selected.name,
-                      age: String(selected.age),
-                      gender: selected.gender || "Male",
                       contact: toTenDigitPhone(selected.mobile || ""),
                       location: selected.location || f.location,
                     }));
@@ -635,8 +625,6 @@ const IPD = () => {
                   ))}
                 </datalist>
               </div>
-              <div><Label>Age *</Label><Input type="number" value={form.age} onChange={(e) => setForm({ ...form, age: e.target.value })} /></div>
-              <div><Label>Gender</Label><Select value={form.gender} onValueChange={(v) => setForm({ ...form, gender: v })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="Male">Male</SelectItem><SelectItem value="Female">Female</SelectItem><SelectItem value="Other">Other</SelectItem></SelectContent></Select></div>
               <div>
                 <Label>Mobile</Label>
                 <Input
@@ -725,7 +713,6 @@ const IPD = () => {
                   <TableHead>IPD ID</TableHead>
                   <TableHead>Patient Code</TableHead>
                   <TableHead>Patient</TableHead>
-                  <TableHead>Age/Gender</TableHead>
                   <TableHead>Address</TableHead>
                   <TableHead>Ward / Bed</TableHead>
                   <TableHead>Diagnosis</TableHead>
@@ -742,7 +729,6 @@ const IPD = () => {
                     <TableCell>{a.id || "—"}</TableCell>
                     <TableCell>{a.patient_code || "—"}</TableCell>
                     <TableCell className="font-medium">{a.patient_name}</TableCell>
-                    <TableCell>{a.age} / {a.gender.charAt(0)}</TableCell>
                     <TableCell>{a.address || "—"}</TableCell>
                     <TableCell><Badge variant="secondary" className={wardColor(a.ward)}>{a.ward}</Badge>{a.bed_number && <span className="ml-1 text-xs text-muted-foreground">{a.bed_number}</span>}</TableCell>
                     <TableCell className="max-w-[180px] truncate">{a.diagnosis || "—"}</TableCell>

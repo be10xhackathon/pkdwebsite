@@ -643,7 +643,7 @@ if ($method === "POST") {
       $values[] = ":appt_id";
       $params[":appt_id"] = isset($body["appt_id"]) && trim((string)$body["appt_id"]) !== ""
         ? trim((string)$body["appt_id"])
-        : $opdId;
+        : null;
     }
     if (column_exists($pdo, "opd_visits", "patient_code")) { $columns[] = "patient_code"; $values[] = ":patient_code"; $params[":patient_code"] = $patient["patient_code"]; }
     if (column_exists($pdo, "opd_visits", "patient_id")) { $columns[] = "patient_id"; $values[] = ":patient_id"; $params[":patient_id"] = $patient["patient_id"]; }

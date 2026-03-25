@@ -4,6 +4,14 @@ header("Content-Type: application/json");
 require __DIR__ . "/db.php";
 
 $method = $_SERVER["REQUEST_METHOD"];
+$overrideBody = null;
+if ($method === "POST") {
+  $overrideBody = read_json_body();
+  $override = strtoupper(trim((string)($overrideBody["_method"] ?? "")));
+  if ($override === "PUT" || $override === "DELETE") {
+    $method = $override;
+  }
+}
 
 function read_json_body(): array {
   $raw = file_get_contents("php://input");
@@ -55,7 +63,7 @@ if ($method === "GET") {
 if ($method === "POST") {
   try {
     ensure_services_schema($pdo);
-    $body = read_json_body();
+    $body = is_array($overrideBody) ? $overrideBody : read_json_body();
 
     $serviceId = isset($body["service_id"]) ? (int)$body["service_id"] : 0;
     $serviceCode = trim((string)($body["service_code"] ?? ""));
@@ -95,14 +103,14 @@ if ($method === "POST") {
 if ($method === "PUT") {
   try {
     ensure_services_schema($pdo);
-    $id = isset($_GET["id"]) ? (int)$_GET["id"] : 0;
+    $body = is_array($overrideBody) ? $overrideBody : read_json_body();
+    $id = isset($_GET["id"]) ? (int)$_GET["id"] : (isset($body["id"]) ? (int)$body["id"] : 0);
     if ($id <= 0) {
       http_response_code(400);
       echo json_encode(["message" => "Missing or invalid service id"]);
       exit;
     }
 
-    $body = read_json_body();
     $setParts = [];
     $params = [":id" => $id];
 
@@ -175,7 +183,8 @@ if ($method === "PUT") {
 
 if ($method === "DELETE") {
   try {
-    $id = isset($_GET["id"]) ? (int)$_GET["id"] : 0;
+    $body = is_array($overrideBody) ? $overrideBody : read_json_body();
+    $id = isset($_GET["id"]) ? (int)$_GET["id"] : (isset($body["id"]) ? (int)$body["id"] : 0);
     if ($id <= 0) {
       http_response_code(400);
       echo json_encode(["message" => "Missing or invalid service id"]);

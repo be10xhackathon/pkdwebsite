@@ -67,16 +67,55 @@ function appointment_id_column(PDO $pdo): string {
 }
 
 function next_appointment_id(PDO $pdo): string {
-  $idCol = appointment_id_column($pdo);
+  if (!column_exists($pdo, "appointments", "appt_id")) {
+    throw new RuntimeException("appointments.appt_id column is required for new appointment IDs.");
+  }
   $stmt = $pdo->query(
-    "SELECT MAX(CAST(SUBSTRING_INDEX({$idCol}, '-', -1) AS UNSIGNED)) AS max_no
+    "SELECT MAX(CAST(SUBSTRING_INDEX(appt_id, '-', -1) AS UNSIGNED)) AS max_no
      FROM appointments
-     WHERE {$idCol} REGEXP '^APP-[0-9]+$'"
+     WHERE appt_id REGEXP '^APP-[0-9]+$'"
   );
   $row = $stmt->fetch(PDO::FETCH_ASSOC);
   $maxNo = (int)($row["max_no"] ?? 0);
   $next = max(1000, $maxNo) + 1;
   return "APP-" . $next;
+}
+
+function ensure_appointments_appt_id(PDO $pdo): void {
+  if (!column_exists($pdo, "appointments", "appt_id")) {
+    $pdo->exec("ALTER TABLE appointments ADD COLUMN appt_id VARCHAR(64) NULL");
+  }
+
+  // Backfill from legacy id values where they already follow APP-*.
+  if (column_exists($pdo, "appointments", "id")) {
+    $pdo->exec(
+      "UPDATE appointments
+       SET appt_id = id
+       WHERE (appt_id IS NULL OR appt_id = '')
+         AND id REGEXP '^APP-[0-9]+$'"
+    );
+  }
+
+  // Assign APP-* IDs for any remaining rows missing appt_id.
+  if (!column_exists($pdo, "appointments", "id")) {
+    return;
+  }
+  $missing = $pdo->query(
+    "SELECT id
+     FROM appointments
+     WHERE appt_id IS NULL OR appt_id = ''
+     ORDER BY appointment_date ASC, appointment_time ASC, id ASC"
+  )->fetchAll(PDO::FETCH_ASSOC);
+  foreach ($missing as $row) {
+    $legacyId = (string)($row["id"] ?? "");
+    if ($legacyId === "") continue;
+    $newId = next_appointment_id($pdo);
+    $up = $pdo->prepare("UPDATE appointments SET appt_id = :new_id WHERE id = :legacy_id");
+    $up->execute([
+      ":new_id" => $newId,
+      ":legacy_id" => $legacyId,
+    ]);
+  }
 }
 
 function table_exists(PDO $pdo, string $table): bool {
@@ -194,6 +233,7 @@ function normalize_appointment_ids(PDO $pdo): array {
 }
 
 function ensure_patients_master_and_appointments_schema(PDO $pdo): void {
+  ensure_appointments_appt_id($pdo);
   $patientsHasId = column_exists($pdo, "patients", "id");
 
   // Ensure appointments.patient_code FK points to patients.patient_code.

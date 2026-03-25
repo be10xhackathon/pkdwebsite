@@ -230,7 +230,7 @@ const OPD = () => {
     setOpen(true);
   };
 
-  const openNewDialogForPatient = async (patient: PatientLite) => {
+  const openNewDialogForPatient = async (patient: PatientLite, doctorName?: string) => {
     const visitDate = todayIso();
     const token = await fetchNextToken(visitDate);
     setEditingId(null);
@@ -242,6 +242,7 @@ const OPD = () => {
       patient_name: patient.name,
       age: String(patient.age || ""),
       gender: patient.gender || "Male",
+      doctor_name: (doctorName || "").trim(),
       location: patient.location || "General Medicine",
       visit_date: visitDate,
       token_no: token,
@@ -357,12 +358,13 @@ const OPD = () => {
     const params = new URLSearchParams(location.search);
     const action = (params.get("action") || "").trim().toLowerCase();
     const patientCode = (params.get("patient_code") || "").trim().toLowerCase();
+    const doctorName = (params.get("doctor_name") || "").trim();
     if (action !== "new" || !patientCode) return;
 
     const patient = patientOptions.find((p) => (p.patientCode || "").trim().toLowerCase() === patientCode);
     if (!patient) return;
     launchPrefillHandledRef.current = true;
-    void openNewDialogForPatient(patient);
+    void openNewDialogForPatient(patient, doctorName);
   }, [location.search, patientOptions]);
 
   const handleDelete = async (visit: OPDVisit) => {
@@ -418,8 +420,6 @@ const OPD = () => {
               </div>
               <div><Label>Token No</Label><Input value={form.token_no} onChange={(e) => setForm({ ...form, token_no: e.target.value })} placeholder="Auto if empty" /></div>
               <div className="col-span-2"><Label>Patient Name *</Label><Input value={form.patient_name} onChange={(e) => setForm({ ...form, patient_name: e.target.value })} /></div>
-              <div><Label>Age</Label><Input type="number" value={form.age} onChange={(e) => setForm({ ...form, age: e.target.value })} /></div>
-              <div><Label>Gender</Label><Select value={form.gender} onValueChange={(v) => setForm({ ...form, gender: v })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="Male">Male</SelectItem><SelectItem value="Female">Female</SelectItem><SelectItem value="Other">Other</SelectItem></SelectContent></Select></div>
               <div className="col-span-2">
                 <Label>Doctor Name *</Label>
                 <Input
