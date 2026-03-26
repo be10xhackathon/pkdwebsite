@@ -597,7 +597,7 @@ const Billing = () => {
       `Merchant Name: ${MERCHANT_NAME}`,
       `Bill No: ${billNo}`,
       `Patient Name: ${patient}`,
-      `Patient Code: ${selectedPatientCode}`,
+      `UHID: ${selectedPatientCode}`,
       `Bill Amount: ${money(currentBillPayable)}`,
       `Payment Mode: ${mode}`,
       `Bill Date: ${billDateText}`,
@@ -1745,7 +1745,7 @@ Pollachi-642001.
             <CardHeader><CardTitle className="text-base">Patient Details</CardTitle></CardHeader>
             <CardContent className="grid grid-cols-1 md:grid-cols-[1fr_auto] gap-4 items-start text-sm">
               <div className="space-y-1">
-              <p><span className="text-muted-foreground">Patient Code:</span> {selectedPatient?.patient_code || "—"}</p>
+              <p><span className="text-muted-foreground">UHID:</span> {selectedPatient?.patient_code || "—"}</p>
               <p><span className="text-muted-foreground">Name:</span> {selectedPatient?.name || "—"}</p>
               <p><span className="text-muted-foreground">Age/Gender:</span> {selectedPatient ? `${selectedPatient.age} / ${selectedPatient.gender}` : "—"}</p>
               <p><span className="text-muted-foreground">Mobile:</span> {selectedPatient?.mobile || "—"}</p>
