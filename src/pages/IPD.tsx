@@ -8,12 +8,12 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter, DialogClose } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Search, Plus, BedDouble, AlertTriangle, UserCheck, Users, Pencil, Check, Trash2, Receipt } from "lucide-react";
+import { Search, Plus, Pencil, Home, Trash2, IndianRupee, Printer } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 import { isValidTenDigitPhone, toTenDigitPhone } from "@/lib/phone";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import { useLocation, useNavigate } from "react-router-dom";
-import { nowInIST } from "@/lib/datetime";
+import { nowInIST, todayISOInIST } from "@/lib/datetime";
 const DOCTORS_STORAGE_KEY = "pkd_doctors_v1";
 
 interface PatientLite {
@@ -29,13 +29,14 @@ interface PatientLite {
 
 interface IPDAdmission {
   id: string;
-  patient_code?: string;
+  uhid?: string;
   patient_id: string;
   patient_name: string;
   age: number;
   gender: string;
   contact: string;
   ward: string;
+  room_type: string;
   bed_number: string;
   diagnosis: string;
   treating_doctor: string;
@@ -48,11 +49,20 @@ interface IPDAdmission {
   notes: string;
 }
 interface DoctorApiRow {
+  id?: string | number;
   name: string;
+}
+interface DoctorLite {
+  id: string;
+  name: string;
+}
+interface ServiceApiRow {
+  service_name?: string;
+  category?: string;
 }
 interface PatientApiRow {
   id: string;
-  patient_code?: string;
+  uhid?: string;
   name: string;
   age: number;
   gender: string;
@@ -61,13 +71,14 @@ interface PatientApiRow {
 }
 interface IPDAdmissionApiRow {
   id: string;
-  patient_code?: string;
+  uhid?: string;
   patient_id: string;
   patient_name: string;
   age: number;
   gender: string;
   contact?: string;
   ward: string;
+  room_type?: string;
   bed_number?: string;
   diagnosis?: string;
   treating_doctor: string;
@@ -81,11 +92,12 @@ interface IPDAdmissionApiRow {
 }
 
 const emptyForm = {
-  patient_code: "",
+  uhid: "",
   patient_id: "",
   patient_name: "",
   contact: "",
   ward: "General",
+  room_type: "General",
   bed_number: "",
   diagnosis: "",
   treating_doctor: "",
@@ -140,6 +152,15 @@ const formatDateTime12 = (value: Date) => {
   return `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss} ${ampm}`;
 };
 
+const formatDateTimeLocal = (value: Date) => {
+  const yyyy = value.getFullYear();
+  const mm = String(value.getMonth() + 1).padStart(2, "0");
+  const dd = String(value.getDate()).padStart(2, "0");
+  const hh = String(value.getHours()).padStart(2, "0");
+  const mi = String(value.getMinutes()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}T${hh}:${mi}`;
+};
+
 const paymentStatusColor = (status?: string) => {
   const s = String(status || "").trim().toLowerCase();
   if (s === "paid") return "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300";
@@ -150,6 +171,20 @@ const paymentStatusColor = (status?: string) => {
 const parseDateTime = (value: string) => {
   const trimmed = value.trim();
   if (!trimmed) return null;
+  const dtLocal = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})T([0-1]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/);
+  if (dtLocal) {
+    const d = new Date(
+      Number(dtLocal[1]),
+      Number(dtLocal[2]) - 1,
+      Number(dtLocal[3]),
+      Number(dtLocal[4]),
+      Number(dtLocal[5]),
+      Number(dtLocal[6] || 0)
+    );
+    if (Number.isNaN(d.getTime())) return null;
+    return d;
+  }
+
   const dt12 = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{1,2}):([0-5]\d):([0-5]\d)\s*(AM|PM)$/i);
   if (dt12) {
     const year = Number(dt12[1]);
@@ -182,6 +217,20 @@ const parseDateTime = (value: string) => {
     return d;
   }
 
+  const dt24NoSec = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})\s+([0-1]\d|2[0-3]):([0-5]\d)$/);
+  if (dt24NoSec) {
+    const d = new Date(
+      Number(dt24NoSec[1]),
+      Number(dt24NoSec[2]) - 1,
+      Number(dt24NoSec[3]),
+      Number(dt24NoSec[4]),
+      Number(dt24NoSec[5]),
+      0
+    );
+    if (Number.isNaN(d.getTime())) return null;
+    return d;
+  }
+
   const dateOnly = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (dateOnly) {
     const d = new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]), 0, 0, 0);
@@ -197,27 +246,59 @@ const normalizeDateTime = (value: string | undefined) => {
   return parsed ? formatDateTime12(parsed) : "";
 };
 
+const normalizeDateTimeInput = (value: string | undefined) => {
+  if (!value) return "";
+  const parsed = parseDateTime(String(value));
+  return parsed ? formatDateTimeLocal(parsed) : "";
+};
+
+const toBackendDateTime = (value: string | undefined) => {
+  const parsed = parseDateTime(String(value || ""));
+  return parsed ? formatDateTime12(parsed) : String(value || "").trim();
+};
+
 const isValidDateTime = (value: string) => Boolean(parseDateTime(value));
+const dateOnly = (value: string | undefined) => {
+  const match = String(value || "").match(/^(\d{4}-\d{2}-\d{2})/);
+  return match?.[1] || "";
+};
 
 const nowDateTime12 = () => formatDateTime12(nowInIST());
+const nowDateTimeLocal = () => formatDateTimeLocal(nowInIST());
 
 const plusDaysDateTime12 = (days: number) => {
   const date = nowInIST();
   date.setDate(date.getDate() + days);
   return formatDateTime12(date);
 };
+const plusDaysDateTimeLocal = (days: number) => {
+  const date = nowInIST();
+  date.setDate(date.getDate() + days);
+  return formatDateTimeLocal(date);
+};
+
+const escapeHtml = (value: string | number | undefined | null) =>
+  String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 
 const IPD = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const [patients, setPatients] = useState<PatientLite[]>([]);
+  const [doctors, setDoctors] = useState<DoctorLite[]>([]);
   const [doctorOptions, setDoctorOptions] = useState<string[]>([]);
+  const [roomTypeOptions, setRoomTypeOptions] = useState<string[]>([]);
   const [admissions, setAdmissions] = useState<IPDAdmission[]>([]);
   const [loadingAdmissions, setLoadingAdmissions] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [prefilledPatientLocked, setPrefilledPatientLocked] = useState(false);
   const [patientLookup, setPatientLookup] = useState("");
   const [form, setForm] = useState(emptyForm);
   const patientLookupInputRef = useRef<HTMLInputElement | null>(null);
@@ -231,6 +312,7 @@ const IPD = () => {
   const closeDialog = () => {
     setOpen(false);
     setEditingId(null);
+    setPrefilledPatientLocked(false);
     setPatientLookup("");
     setForm(emptyForm);
   };
@@ -259,7 +341,7 @@ const IPD = () => {
     setPatientLookup(firstLabel);
     setForm((f) => ({
       ...f,
-      patient_code: first.patientCode || first.patientId,
+      uhid: first.patientCode || first.patientId,
       patient_id: first.patientId,
       patient_name: first.name,
       contact: toTenDigitPhone(first.mobile || ""),
@@ -276,17 +358,18 @@ const IPD = () => {
     if (!open || editingId) return;
     setForm((f) => ({
       ...f,
-      admission_date: isValidDateTime(f.admission_date) ? f.admission_date : nowDateTime12(),
-      expected_discharge: isValidDateTime(f.expected_discharge) ? f.expected_discharge : plusDaysDateTime12(2),
+      room_type: f.room_type?.trim() ? f.room_type : (roomTypeOptions[0] || "General"),
+      admission_date: isValidDateTime(f.admission_date) ? f.admission_date : nowDateTimeLocal(),
+      expected_discharge: isValidDateTime(f.expected_discharge) ? f.expected_discharge : plusDaysDateTimeLocal(2),
     }));
-  }, [open, editingId]);
+  }, [open, editingId, roomTypeOptions]);
 
   useEffect(() => {
     if (launchPrefillHandledRef.current) return;
     if (!patientOptions.length) return;
     const params = new URLSearchParams(location.search);
     const action = (params.get("action") || "").trim().toLowerCase();
-    const patientCode = (params.get("patient_code") || "").trim().toLowerCase();
+    const patientCode = (params.get("uhid") || "").trim().toLowerCase();
     const doctorName = (params.get("doctor_name") || "").trim();
     if (action !== "new" || !patientCode) return;
 
@@ -295,17 +378,18 @@ const IPD = () => {
 
     launchPrefillHandledRef.current = true;
     setEditingId(null);
+    setPrefilledPatientLocked(true);
     setPatientLookup(getPatientOptionLabel(patient));
     setForm({
       ...emptyForm,
-      patient_code: patient.patientCode || patient.patientId,
+      uhid: patient.patientCode || patient.patientId,
       patient_id: patient.patientId,
       patient_name: patient.name,
       contact: toTenDigitPhone(patient.mobile || ""),
       location: patient.location || "General Medicine",
       treating_doctor: doctorName,
-      admission_date: nowDateTime12(),
-      expected_discharge: plusDaysDateTime12(2),
+      admission_date: nowDateTimeLocal(),
+      expected_discharge: plusDaysDateTimeLocal(2),
     });
     setOpen(true);
   }, [location.search, patientOptions]);
@@ -313,14 +397,15 @@ const IPD = () => {
   useEffect(() => {
     const loadReferenceData = async () => {
       try {
-        const [patientRows, doctorRows] = await Promise.all([
+        const [patientRows, doctorRows, serviceRows] = await Promise.all([
           apiGet<PatientApiRow[]>("/patients"),
           apiGet<DoctorApiRow[]>("/doctors"),
+          apiGet<ServiceApiRow[]>("/services"),
         ]);
 
         const mappedPatients = (patientRows || []).map((p) => ({
           patientId: p.id,
-          patientCode: p.patient_code || "",
+          patientCode: p.uhid || "",
           name: p.name || "",
           age: Number(p.age || 0),
           gender: p.gender || "Male",
@@ -330,17 +415,50 @@ const IPD = () => {
         }));
         setPatients(mappedPatients);
 
-        const names = [...new Set((doctorRows || []).map((d) => (d?.name || "").trim()).filter(Boolean))]
-          .sort((a, b) => a.localeCompare(b));
+        const sortedById = [...(doctorRows || [])].sort((a, b) =>
+          String(a?.id ?? "").localeCompare(String(b?.id ?? ""), undefined, { numeric: true, sensitivity: "base" })
+        );
+        const doctorList: DoctorLite[] = [];
+        const seenDoctorIds = new Set<string>();
+        const seen = new Set<string>();
+        const names: string[] = [];
+        for (const row of sortedById) {
+          const id = String(row?.id ?? "").trim();
+          const name = (row?.name || "").trim();
+          if (!name) continue;
+          if (id && !seenDoctorIds.has(id)) {
+            doctorList.push({ id, name });
+            seenDoctorIds.add(id);
+          } else if (!id) {
+            doctorList.push({ id: name, name });
+          }
+          const key = name.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          names.push(name);
+        }
+        setDoctors(doctorList);
         setDoctorOptions(names);
         localStorage.setItem(DOCTORS_STORAGE_KEY, JSON.stringify(names.map((name) => ({ name }))));
+
+        const roomTypes = [
+          ...new Set(
+            (serviceRows || [])
+              .filter((s) => (s.category || "").trim().toLowerCase() === "room charges")
+              .map((s) => (s.service_name || "").trim())
+              .filter(Boolean)
+          ),
+        ];
+        setRoomTypeOptions(roomTypes);
       } catch (error: any) {
         toast({
           title: "Failed to load reference data",
           description: error?.message || "Unable to load patients/doctors from DB.",
           variant: "destructive",
         });
+        setDoctors([]);
         setDoctorOptions(loadDoctors());
+        setRoomTypeOptions([]);
       }
     };
 
@@ -350,13 +468,14 @@ const IPD = () => {
         const rows = await apiGet<IPDAdmissionApiRow[]>("/ipd-admissions");
         const mapped = (rows || []).map((r) => ({
           id: r.id,
-          patient_code: r.patient_code || "",
+          uhid: r.uhid || "",
           patient_id: r.patient_id || "",
           patient_name: r.patient_name || "",
           age: Number(r.age || 0),
           gender: r.gender || "Male",
           contact: r.contact || "",
           ward: r.ward || "General",
+          room_type: (r as any).room_type || "General",
           bed_number: r.bed_number || "",
           diagnosis: r.diagnosis || "",
           treating_doctor: r.treating_doctor || "",
@@ -390,13 +509,14 @@ const IPD = () => {
       const rows = await apiGet<IPDAdmissionApiRow[]>("/ipd-admissions");
       const mapped = (rows || []).map((r) => ({
         id: r.id,
-        patient_code: r.patient_code || "",
+        uhid: r.uhid || "",
         patient_id: r.patient_id || "",
         patient_name: r.patient_name || "",
         age: Number(r.age || 0),
         gender: r.gender || "Male",
         contact: r.contact || "",
         ward: r.ward || "General",
+        room_type: (r as any).room_type || "General",
         bed_number: r.bed_number || "",
         diagnosis: r.diagnosis || "",
         treating_doctor: r.treating_doctor || "",
@@ -422,10 +542,10 @@ const IPD = () => {
 
   const handleSubmit = async () => {
     if (!form.patient_id || !form.patient_name || !form.treating_doctor) {
-      toast({ title: "Missing fields", description: "Patient ID, name and doctor are required.", variant: "destructive" });
+      toast({ title: "Missing fields", description: "UHID, name and doctor are required.", variant: "destructive" });
       return;
     }
-    if (!form.patient_code && !patients.some((p) => p.patientId === form.patient_id)) {
+    if (!form.uhid && !patients.some((p) => p.patientId === form.patient_id)) {
       toast({ title: "Invalid Patient", description: "Patient not found in Patients table.", variant: "destructive" });
       return;
     }
@@ -433,29 +553,37 @@ const IPD = () => {
       toast({ title: "Error", description: "Invalid Phone/Mobile No.", variant: "destructive" });
       return;
     }
-    if (!isValidDateTime(form.admission_date)) {
-      toast({ title: "Error", description: "Admission Date must be in yyyy-mm-dd hh:mm:ss AM/PM format.", variant: "destructive" });
-      return;
-    }
-    if (!isValidDateTime(form.expected_discharge)) {
-      toast({ title: "Error", description: "Expected Discharge must be in yyyy-mm-dd hh:mm:ss AM/PM format.", variant: "destructive" });
-      return;
+    const admissionDateValue = isValidDateTime(form.admission_date) ? form.admission_date : nowDateTimeLocal();
+    const expectedDischargeValue = isValidDateTime(form.expected_discharge) ? form.expected_discharge : plusDaysDateTimeLocal(2);
+    if (!editingId) {
+      const today = todayISOInIST();
+      const targetUhid = form.uhid.trim();
+      const hasTodayDuplicate = admissions.some((a) => {
+        const existingUhid = String(a.uhid || "").trim();
+        return existingUhid === targetUhid && dateOnly(a.admission_date) === today;
+      });
+      if (hasTodayDuplicate) {
+        window.alert("Duplicate IPD admission for this patient.");
+        closeDialog();
+        return;
+      }
     }
 
     setSubmitting(true);
     try {
       const payload = {
-        patient_code: form.patient_code.trim(),
+        uhid: form.uhid.trim(),
         patient_id: form.patient_id.trim(),
         patient_name: form.patient_name.trim(),
         contact: form.contact.trim(),
         ward: form.ward,
+        room_type: form.room_type,
         bed_number: form.bed_number.trim(),
         diagnosis: form.diagnosis.trim(),
         treating_doctor: form.treating_doctor.trim(),
         location: form.location,
-        admission_date: form.admission_date.trim(),
-        expected_discharge: form.expected_discharge || null,
+        admission_date: toBackendDateTime(admissionDateValue),
+        expected_discharge: expectedDischargeValue ? toBackendDateTime(expectedDischargeValue) : null,
         status: form.status,
         notes: form.notes.trim(),
       };
@@ -485,21 +613,23 @@ const IPD = () => {
   };
 
   const openEdit = (a: IPDAdmission) => {
+    setPrefilledPatientLocked(false);
     setEditingId(a.id);
     const matchedPatient = patientOptions.find((p) => p.patientId === a.patient_id);
     setPatientLookup(matchedPatient ? getPatientOptionLabel(matchedPatient) : `${a.patient_name} - ${a.patient_id}`);
     setForm({
-      patient_code: a.patient_code || matchedPatient?.patientCode || "",
+      uhid: a.uhid || matchedPatient?.patientCode || "",
       patient_id: a.patient_id,
       patient_name: a.patient_name,
       contact: a.contact,
       ward: a.ward,
+      room_type: (a as any).room_type || "General",
       bed_number: a.bed_number,
       diagnosis: a.diagnosis,
       treating_doctor: a.treating_doctor,
       location: a.location,
-      expected_discharge: normalizeDateTime(a.expected_discharge),
-      admission_date: normalizeDateTime(a.admission_date),
+      expected_discharge: normalizeDateTimeInput(a.expected_discharge),
+      admission_date: normalizeDateTimeInput(a.admission_date),
       status: a.status,
       notes: a.notes,
     });
@@ -517,13 +647,14 @@ const IPD = () => {
     setSubmitting(true);
     try {
       await apiPut(`/ipd-admissions/${admission.id}`, {
-        patient_code: admission.patient_code || "",
+        uhid: admission.uhid || "",
         patient_id: admission.patient_id,
         patient_name: admission.patient_name,
         age: admission.age,
         gender: admission.gender,
         contact: admission.contact,
         ward: admission.ward,
+        room_type: (admission as any).room_type || "General",
         bed_number: admission.bed_number,
         diagnosis: admission.diagnosis,
         treating_doctor: admission.treating_doctor,
@@ -557,10 +688,118 @@ const IPD = () => {
     }
   };
 
+  const handlePrintAdmission = (admission: IPDAdmission) => {
+    const logoSrc = `${window.location.origin}${import.meta.env.BASE_URL}bill.jpeg`;
+    const printHtml = `<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>IPD Admission Print - ${escapeHtml(admission.id)}</title>
+    <style>
+      @page { size: A4 landscape; margin: 12mm; }
+      body { font-family: "Courier New", Courier, monospace; color: #111827; margin: 0; }
+      .sheet { max-width: 800px; margin: 0 auto; }
+      .bill-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+      .header-image-wrap { width: 50%; min-width: 50%; text-align: left; }
+      .header-image { display: block; width: 100%; height: auto; object-fit: contain; }
+      .hospital-address { margin: 0; font-size: 13px; line-height: 1.4; text-align: right; color: #6b7280; white-space: pre-line; }
+      .hospital-address strong { font-weight: 700; }
+      .bill-title { margin: 2px 0 6px; text-align: center; font-size: 22px; font-weight: 700; }
+      .header-line { border: 0; border-top: 1px solid #9ca3af; margin: 0 0 12px; }
+      table { width: 100%; border-collapse: collapse; font-size: 14px; }
+      td { border: 1px solid #d1d5db; padding: 8px 10px; vertical-align: top; }
+      .kv-table { table-layout: fixed; }
+      .kv-table td.label { width: 24%; background: #f0fdf4; font-weight: 700; white-space: nowrap; }
+      .kv-table td.colon { width: 3%; text-align: center; font-weight: 700; background: #f0fdf4; }
+      .kv-table td.value { width: 73%; word-break: break-word; }
+      .wellwish { margin-top: 22px; text-align: center; font-size: 22px; font-weight: 700; color: #111827; letter-spacing: 0.2px; }
+    </style>
+  </head>
+  <body>
+    <div class="sheet">
+      <div class="bill-header">
+        <div class="header-image-wrap">
+          <img class="header-image" src="${logoSrc}" alt="PKD Nursing Home Header" />
+        </div>
+        <div class="hospital-address">77, Mahatma Gandhi Mandapam Street
+Pollachi-642001.
+
+<strong>Phone:</strong> 04259-226848
+<strong>Mobile:</strong> 72005-16848</div>
+      </div>
+      <div class="bill-title">Admission form</div>
+      <hr class="header-line" />
+      <table class="kv-table">
+        <tbody>
+          <tr><td class="label">IPD ID</td><td class="colon">:</td><td class="value">${escapeHtml(admission.id)}</td></tr>
+          <tr><td class="label">UHID</td><td class="colon">:</td><td class="value">${escapeHtml(admission.uhid || admission.patient_id)}</td></tr>
+          <tr><td class="label">Patient Name</td><td class="colon">:</td><td class="value">${escapeHtml(admission.patient_name)}</td></tr>
+          <tr><td class="label">Age/Gender</td><td class="colon">:</td><td class="value">${escapeHtml(`${admission.age || "-"} / ${admission.gender || "-"}`)}</td></tr>
+          <tr><td class="label">Contact</td><td class="colon">:</td><td class="value">${escapeHtml(admission.contact || "-")}</td></tr>
+          <tr><td class="label">Address</td><td class="colon">:</td><td class="value">${escapeHtml(admission.address || admission.location || "-")}</td></tr>
+          <tr><td class="label">Treating Doctor</td><td class="colon">:</td><td class="value">${escapeHtml(admission.treating_doctor)}</td></tr>
+          <tr><td class="label">Ward</td><td class="colon">:</td><td class="value">${escapeHtml(admission.ward)}</td></tr>
+          <tr><td class="label">Room Type</td><td class="colon">:</td><td class="value">${escapeHtml(admission.room_type || "-")}</td></tr>
+          <tr><td class="label">Bed Number</td><td class="colon">:</td><td class="value">${escapeHtml(admission.bed_number || "-")}</td></tr>
+          <tr><td class="label">Admission Date</td><td class="colon">:</td><td class="value">${escapeHtml(admission.admission_date || "-")}</td></tr>
+          <tr><td class="label">Discharge Date</td><td class="colon">:</td><td class="value">${escapeHtml(admission.expected_discharge || "-")}</td></tr>
+          <tr><td class="label">Status</td><td class="colon">:</td><td class="value">${escapeHtml(admission.status)}</td></tr>
+        </tbody>
+      </table>
+      <div class="wellwish">Get well soon</div>
+    </div>
+    <script>
+      window.addEventListener("load", function () {
+        window.focus();
+        window.print();
+      });
+    </script>
+  </body>
+</html>`;
+    // Print through a hidden iframe to avoid blank popup windows.
+    const iframe = document.createElement("iframe");
+    iframe.style.position = "fixed";
+    iframe.style.right = "0";
+    iframe.style.bottom = "0";
+    iframe.style.width = "0";
+    iframe.style.height = "0";
+    iframe.style.border = "0";
+    iframe.setAttribute("aria-hidden", "true");
+    document.body.appendChild(iframe);
+
+    const cleanup = () => {
+      setTimeout(() => {
+        if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+      }, 1200);
+    };
+
+    const doc = iframe.contentWindow?.document;
+    if (!doc) {
+      cleanup();
+      toast({ title: "Print failed", description: "Unable to open print preview.", variant: "destructive" });
+      return;
+    }
+
+    doc.open();
+    doc.write(printHtml);
+    doc.close();
+
+    setTimeout(() => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch {
+        toast({ title: "Print failed", description: "Unable to print IPD admission details.", variant: "destructive" });
+      } finally {
+        cleanup();
+      }
+    }, 100);
+  };
+
   const filtered = admissions.filter((a) => {
     const q = search.toLowerCase();
     return (
-      (a.patient_code || "").toLowerCase().includes(q) ||
+      (a.uhid || "").toLowerCase().includes(q) ||
       a.patient_id.toLowerCase().includes(q) ||
       a.patient_name.toLowerCase().includes(q) ||
       a.treating_doctor.toLowerCase().includes(q) ||
@@ -571,23 +810,53 @@ const IPD = () => {
     );
   });
 
-  const totalAdmitted = admissions.filter((a) => a.status === "Admitted").length;
-  const totalCritical = admissions.filter((a) => a.status === "Critical").length;
-  const totalDischarged = admissions.filter((a) => a.status === "Discharged").length;
+  const doctorWiseStats = useMemo(() => {
+    const sourceDoctors = doctors.length
+      ? doctors
+      : doctorOptions.map((name) => ({ id: name, name }));
+    return sourceDoctors.map((doc) => {
+      const doctorAdmissions = admissions.filter(
+        (a) => (a.treating_doctor || "").trim().toLowerCase() === (doc.name || "").trim().toLowerCase()
+      );
+      return {
+        id: doc.id || doc.name,
+        name: doc.name,
+        admitted: doctorAdmissions.filter((a) => a.status === "Admitted").length,
+        discharged: doctorAdmissions.filter((a) => a.status === "Discharged").length,
+      };
+    });
+  }, [admissions, doctors, doctorOptions]);
 
   return (
     <DashboardLayout title="IPD" subtitle="Inpatient Department">
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        <Card><CardContent className="flex items-center gap-4 p-4"><div className="rounded-full bg-blue-100 dark:bg-blue-900/30 p-3"><Users className="h-5 w-5 text-blue-600" /></div><div><p className="text-sm text-muted-foreground">Total Patients</p><p className="text-2xl font-bold">{admissions.length}</p></div></CardContent></Card>
-        <Card><CardContent className="flex items-center gap-4 p-4"><div className="rounded-full bg-green-100 dark:bg-green-900/30 p-3"><BedDouble className="h-5 w-5 text-green-600" /></div><div><p className="text-sm text-muted-foreground">Admitted</p><p className="text-2xl font-bold">{totalAdmitted}</p></div></CardContent></Card>
-        <Card><CardContent className="flex items-center gap-4 p-4"><div className="rounded-full bg-red-100 dark:bg-red-900/30 p-3"><AlertTriangle className="h-5 w-5 text-red-600" /></div><div><p className="text-sm text-muted-foreground">Critical</p><p className="text-2xl font-bold">{totalCritical}</p></div></CardContent></Card>
-        <Card><CardContent className="flex items-center gap-4 p-4"><div className="rounded-full bg-emerald-100 dark:bg-emerald-900/30 p-3"><UserCheck className="h-5 w-5 text-emerald-600" /></div><div><p className="text-sm text-muted-foreground">Discharged</p><p className="text-2xl font-bold">{totalDischarged}</p></div></CardContent></Card>
+      <div className="mb-6">
+        <div
+          className="grid gap-4"
+          style={{ gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))" }}
+        >
+          {doctorWiseStats.map((doctor) => (
+            <Card key={doctor.id}>
+              <CardContent className="p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-semibold text-base">{doctor.name}</div>
+                  <div className="text-sm text-muted-foreground">
+                    Total - {doctor.admitted + doctor.discharged}
+                  </div>
+                </div>
+                <div className="space-y-1 text-sm">
+                  <div className="flex items-center justify-between gap-3"><span>Admitted</span><span className="font-medium">{doctor.admitted}</span></div>
+                  <div className="flex items-center justify-between gap-3"><span>Discharged</span><span className="font-medium">{doctor.discharged}</span></div>
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
       </div>
 
       <div className="flex flex-col sm:flex-row gap-3 mb-4 items-start sm:items-center justify-between">
         <div className="relative w-full sm:w-72">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input placeholder="Search PatientID, patient, ward..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" />
+          <Input placeholder="Search UHID, patient, ward..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" />
         </div>
         <Dialog open={open} onOpenChange={(v) => (v ? setOpen(true) : closeDialog())}>
           <DialogTrigger asChild><Button><Plus className="h-4 w-4 mr-1" /> Admit Patient</Button></DialogTrigger>
@@ -595,29 +864,30 @@ const IPD = () => {
             <DialogHeader><DialogTitle>{editingId ? "Edit IPD Patient" : "New IPD Admission"}</DialogTitle></DialogHeader>
             <div className="grid grid-cols-2 gap-3">
               <div className="col-span-2">
-                <Label>Patient (Name - Code) *</Label>
+                <Label>Patient (UHID) *</Label>
                 <Input
                   ref={patientLookupInputRef}
                   list="ipd-patient-options"
+                  disabled={prefilledPatientLocked || !!editingId}
                   value={patientLookup}
                   onChange={(e) => {
                     const typed = e.target.value;
                     setPatientLookup(typed);
                     const selected = findPatientFromLookup(typed);
                     if (!selected) {
-                      setForm((f) => ({ ...f, patient_code: "", patient_id: "", patient_name: typed }));
+                      setForm((f) => ({ ...f, uhid: "", patient_id: "", patient_name: typed }));
                       return;
                     }
                     setForm((f) => ({
                       ...f,
-                      patient_code: selected.patientCode || selected.patientId,
+                      uhid: selected.patientCode || selected.patientId,
                       patient_id: selected.patientId,
                       patient_name: selected.name,
                       contact: toTenDigitPhone(selected.mobile || ""),
                       location: selected.location || f.location,
                     }));
                   }}
-                  placeholder="Type patient name or patient code"
+                  placeholder="Type patient name or UHID"
                 />
                 <datalist id="ipd-patient-options">
                   {patientOptions.map((p) => (
@@ -625,20 +895,22 @@ const IPD = () => {
                   ))}
                 </datalist>
               </div>
-              <div>
-                <Label>Mobile</Label>
-                <Input
-                  type="text"
-                  inputMode="numeric"
-                  pattern="[0-9]{10}"
-                  maxLength={10}
-                  value={form.contact}
-                  onChange={(e) => setForm({ ...form, contact: toTenDigitPhone(e.target.value) })}
-                />
-              </div>
               <div><Label>Ward</Label><Select value={form.ward} onValueChange={(v) => setForm({ ...form, ward: v })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="General">General</SelectItem><SelectItem value="ICU">ICU</SelectItem><SelectItem value="Private">Private</SelectItem><SelectItem value="Maternity">Maternity</SelectItem></SelectContent></Select></div>
+              <div>
+                <Label>Room Type</Label>
+                <Select value={form.room_type} onValueChange={(v) => setForm({ ...form, room_type: v })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {roomTypeOptions.map((name) => (
+                      <SelectItem key={name} value={name}>{name}</SelectItem>
+                    ))}
+                    {!roomTypeOptions.some((x) => x === form.room_type) && (
+                      <SelectItem value={form.room_type || "General"}>{form.room_type || "General"}</SelectItem>
+                    )}
+                  </SelectContent>
+                </Select>
+              </div>
               <div><Label>Bed Number</Label><Input value={form.bed_number} onChange={(e) => setForm({ ...form, bed_number: e.target.value })} /></div>
-              <div><Label>Location</Label><Input value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} /></div>
               <div className="col-span-2">
                 <Label>Treating Doctor *</Label>
                 <Input
@@ -654,33 +926,6 @@ const IPD = () => {
                 </datalist>
               </div>
               <div className="col-span-2"><Label>Diagnosis</Label><Input value={form.diagnosis} onChange={(e) => setForm({ ...form, diagnosis: e.target.value })} /></div>
-              <div>
-                <Label>Admission Date *</Label>
-                <Input
-                  value={form.admission_date}
-                  placeholder="yyyy-mm-dd hh:mm:ss AM/PM"
-                  onFocus={() => {
-                    if (!isValidDateTime(form.admission_date)) {
-                      setForm((f) => ({ ...f, admission_date: nowDateTime12() }));
-                    }
-                  }}
-                  onChange={(e) => setForm({ ...form, admission_date: e.target.value })}
-                />
-              </div>
-              <div>
-                <Label>Expected Discharge *</Label>
-                <Input
-                  value={form.expected_discharge}
-                  placeholder="yyyy-mm-dd hh:mm:ss AM/PM"
-                  onFocus={() => {
-                    if (!isValidDateTime(form.expected_discharge)) {
-                      setForm((f) => ({ ...f, expected_discharge: plusDaysDateTime12(2) }));
-                    }
-                  }}
-                  onChange={(e) => setForm({ ...form, expected_discharge: e.target.value })}
-                />
-              </div>
-              <div><Label>Status</Label><Select value={form.status} onValueChange={(v) => setForm({ ...form, status: v })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="Admitted">Admitted</SelectItem><SelectItem value="Critical">Critical</SelectItem><SelectItem value="Discharged">Discharged</SelectItem></SelectContent></Select></div>
               <div className="col-span-2">
                 <Label>Notes</Label>
                 <Input
@@ -711,7 +956,7 @@ const IPD = () => {
               <TableHeader>
                 <TableRow>
                   <TableHead>IPD ID</TableHead>
-                  <TableHead>Patient Code</TableHead>
+                  <TableHead>UHID</TableHead>
                   <TableHead>Patient</TableHead>
                   <TableHead>Address</TableHead>
                   <TableHead>Ward / Bed</TableHead>
@@ -720,14 +965,14 @@ const IPD = () => {
                   <TableHead>Admitted</TableHead>
                   <TableHead>Discharged</TableHead>
                   <TableHead>Status</TableHead>
-                  <TableHead className="w-28"></TableHead>
+                  <TableHead className="w-28">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {filtered.map((a) => (
                   <TableRow key={a.id}>
                     <TableCell>{a.id || "—"}</TableCell>
-                    <TableCell>{a.patient_code || "—"}</TableCell>
+                    <TableCell>{a.uhid || "—"}</TableCell>
                     <TableCell className="font-medium">{a.patient_name}</TableCell>
                     <TableCell>{a.address || "—"}</TableCell>
                     <TableCell><Badge variant="secondary" className={wardColor(a.ward)}>{a.ward}</Badge>{a.bed_number && <span className="ml-1 text-xs text-muted-foreground">{a.bed_number}</span>}</TableCell>
@@ -747,20 +992,29 @@ const IPD = () => {
                           variant="ghost"
                           size="icon"
                           onClick={() => {
-                            if (!a.patient_code) {
+                            if (!a.uhid) {
                               toast({
                                 title: "Billing unavailable",
-                                description: "Patient Code is missing for this IPD record.",
+                                description: "UHID is missing for this IPD record.",
                                 variant: "destructive",
                               });
                               return;
                             }
-                            navigate(`/billing?patient_code=${encodeURIComponent(a.patient_code)}`);
+                            navigate(`/billing?uhid=${encodeURIComponent(a.uhid)}`);
                           }}
                           disabled={submitting}
                           title="Billing"
                         >
-                          <Receipt className="h-4 w-4" />
+                          <IndianRupee className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => handlePrintAdmission(a)}
+                          disabled={submitting}
+                          title="Print Admission"
+                        >
+                          <Printer className="h-4 w-4" />
                         </Button>
                         <Button
                           variant="ghost"
@@ -769,7 +1023,7 @@ const IPD = () => {
                           disabled={submitting || a.status === "Discharged"}
                           title="Discharge"
                         >
-                          <Check className="h-4 w-4" />
+                          <Home className="h-4 w-4" />
                         </Button>
                         <Button variant="ghost" size="icon" onClick={() => openEdit(a)} disabled={submitting} title="Edit">
                           <Pencil className="h-4 w-4" />

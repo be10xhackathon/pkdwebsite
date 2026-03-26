@@ -7,7 +7,7 @@ import {
   Settings,
   ClipboardPlus,
   Hotel,
-  Receipt,
+  IndianRupee,
 } from "lucide-react";
 import { NavLink } from "@/components/NavLink";
 import { useLocation } from "react-router-dom";
@@ -32,7 +32,7 @@ const mainItems = [
   { title: "Appointments", url: "/appointments", icon: CalendarDays },
   { title: "OPD", url: "/opd", icon: ClipboardPlus },
   { title: "IPD", url: "/ipd", icon: Hotel },
-  { title: "Billing", url: "/billing", icon: Receipt },
+  { title: "Billing", url: "/billing", icon: IndianRupee },
 ];
 
 const secondaryItems = [

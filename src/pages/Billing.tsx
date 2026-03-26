@@ -205,7 +205,10 @@ const computeDiscountFromAmount = (qty: number, unitPrice: number, gst: number, 
 
 const Billing = () => {
   const location = useLocation();
-  const queryPatientCode = new URLSearchParams(location.search).get("patient_code") || "";
+  const queryPatientCode =
+    new URLSearchParams(location.search).get("uhid") ||
+    new URLSearchParams(location.search).get("patient_code") ||
+    "";
 
   const [loading, setLoading] = useState(true);
   const [patients, setPatients] = useState<PatientRow[]>([]);
@@ -272,7 +275,25 @@ const Billing = () => {
           return [];
         };
 
-        const patientsResp = getData(0) as PatientRow[];
+        const patientsRaw = getData(0) as any[];
+        const patientsResp: PatientRow[] = (Array.isArray(patientsRaw) ? patientsRaw : [])
+          .map((p) => {
+            const patientCode = String(p?.patient_code ?? p?.uhid ?? p?.id ?? "").trim();
+            const patientName = String(p?.name ?? p?.patient_name ?? "").trim();
+            return {
+              id: String(p?.id ?? patientCode),
+              patient_code: patientCode,
+              name: patientName,
+              age: Number(p?.age ?? 0) || 0,
+              gender: String(p?.gender ?? ""),
+              mobile: String(p?.mobile ?? ""),
+              address: String(p?.address ?? ""),
+              location: String(p?.location ?? ""),
+              status: String(p?.status ?? ""),
+              registered_date: String(p?.registered_date ?? ""),
+            } satisfies PatientRow;
+          })
+          .filter((p) => p.patient_code && p.name);
         const servicesResp = getData(1) as ServiceRow[];
         const doctorsResp = getData(2) as DoctorRow[];
 
@@ -282,7 +303,8 @@ const Billing = () => {
         setLoadIssues(issues);
 
         if (queryPatientCode) {
-          const matched = patientsResp.find((p) => p.patient_code === queryPatientCode);
+          const queryCode = String(queryPatientCode).trim().toLowerCase();
+          const matched = patientsResp.find((p) => String(p.patient_code).trim().toLowerCase() === queryCode);
           if (matched) {
             setSelectedPatientCode(matched.patient_code);
             setPatientLookup(`${matched.name} - ${matched.patient_code}`);
@@ -332,7 +354,7 @@ const Billing = () => {
       }
       try {
         setBillsLoading(true);
-        const rows = await apiGet<BillMasterRow[]>(`/bills?patient_code=${encodeURIComponent(selectedPatientCode)}`);
+        const rows = await apiGet<BillMasterRow[]>(`/bills?uhid=${encodeURIComponent(selectedPatientCode)}`);
         const safeRows = Array.isArray(rows) ? rows : [];
         setSavedBills(safeRows);
         setSelectedBillId((safeRows.length ? safeRows[0].bill_id : null) ?? null);
@@ -612,10 +634,11 @@ const Billing = () => {
     if (paid >= totalAmount) return "Paid";
     return "Partially Paid";
   }, [selectedBill?.payment_status, paidAmount, totalAmount]);
-  const baseAdvanceAmount = Number(selectedBill?.advance_payment || 0) || 0;
   const currentAdvanceAmount = Number(advanceAmount) || 0;
-  const canPrintAdvance = currentAdvanceAmount > 0 && Math.abs(currentAdvanceAmount - baseAdvanceAmount) > 0.0001;
   const disableAdjustments = String(currentPaymentStatus || "").toLowerCase() === "paid";
+  const isIpdBillType = normalizeBillType(billType) === "IPD";
+  const disableInitialDeposit = disableAdjustments || !isIpdBillType;
+  const canPrintAdvance = currentAdvanceAmount > 0 && disableInitialDeposit;
   const isInsuranceMode = String(paymentMode || "").toLowerCase() === "insurance";
   const isUpiMode = String(paymentMode || "").toLowerCase() === "upi";
   const paymentAmount = Number(paymentValue) || 0;
@@ -655,7 +678,7 @@ const Billing = () => {
     if (!ok) return;
     try {
       await apiDelete(`/bills/${bill.bill_id}`);
-      const rows = await apiGet<BillMasterRow[]>(`/bills?patient_code=${encodeURIComponent(selectedPatientCode)}`);
+      const rows = await apiGet<BillMasterRow[]>(`/bills?uhid=${encodeURIComponent(selectedPatientCode)}`);
       const safeRows = Array.isArray(rows) ? rows : [];
       setSavedBills(safeRows);
       setSelectedBillId((safeRows.length ? safeRows[0].bill_id : null) ?? null);
@@ -764,8 +787,23 @@ const Billing = () => {
     const currentPaidAmount = Math.max(0, Number(selectedBill?.paid_amount ?? paidAmount) || 0);
     const paidAmountForSave = mode === "update" ? currentPaidAmount + paymentDelta : currentPaidAmount;
 
+    const resolvedUhid =
+      String(selectedPatientCode || "").trim() ||
+      resolvePatientCodeFromLookup(patientLookup, patientOptions) ||
+      String(selectedPatient?.patient_code || "").trim();
+
+    if (!resolvedUhid) {
+      toast({
+        title: "Patient required",
+        description: "Select a valid Patient Name - UHID before saving bill.",
+        variant: "destructive",
+      });
+      return { ok: false as const, latestBill: null as BillMasterRow | null };
+    }
+
     const payload = {
-      patient_code: selectedPatientCode,
+      uhid: resolvedUhid,
+      patient_code: resolvedUhid,
       appointment_id: null,
       opd_visit_id: null,
       ipd_admission_id: null,
@@ -865,7 +903,7 @@ const Billing = () => {
         toast({ title: "Bill created", description: `Bill #${createdMeta.bill_no} created successfully.` });
       }
 
-      const rows = await apiGet<BillMasterRow[]>(`/bills?patient_code=${encodeURIComponent(selectedPatientCode)}`);
+      const rows = await apiGet<BillMasterRow[]>(`/bills?uhid=${encodeURIComponent(selectedPatientCode)}`);
       const safeRows = Array.isArray(rows) ? rows : [];
       setSavedBills(safeRows);
       let latestBill: BillMasterRow | null = null;
@@ -919,7 +957,7 @@ const Billing = () => {
     try {
       setCancelingBill(true);
       await apiDelete(`/bills/${billToCancel.bill_id}`);
-      const rows = await apiGet<BillMasterRow[]>(`/bills?patient_code=${encodeURIComponent(selectedPatientCode)}`);
+      const rows = await apiGet<BillMasterRow[]>(`/bills?uhid=${encodeURIComponent(selectedPatientCode)}`);
       const safeRows = Array.isArray(rows) ? rows : [];
       setSavedBills(safeRows);
       setSelectedBillId(null);
@@ -979,11 +1017,19 @@ const Billing = () => {
     const patientAddress = selectedPatient?.address || selectedPatient?.location || "-";
     const patientPhone = selectedPatient?.mobile || "-";
     const paymentModeLabel = billForPrint?.payment_mode || paymentMode || "-";
+    const isAdvanceOnlyPrint = Boolean(options?.advanceOnly);
     const normalizedPrintBillType = normalizeBillType(options?.forceBillType || billForPrint?.bill_type || billType);
-    const printLayoutName = normalizedPrintBillType === "IPD" ? "IPD_BILL_LAYOUT" : "OPD_BILL_LAYOUT";
-    const printBillHeading = printLayoutName === "IPD_BILL_LAYOUT" ? "FINAL BILL" : "Cash Bill";
-    const isIpdLayout = printLayoutName === "IPD_BILL_LAYOUT";
+    const printLayoutName = normalizedPrintBillType === "IPD"
+        ? "IPD_BILL_LAYOUT"
+        : "OPD_BILL_LAYOUT";
+    const printBillHeading = isAdvanceOnlyPrint
+      ? "Initial Deposit Receipt"
+      : normalizedPrintBillType === "IPD"
+        ? "FINAL BILL"
+        : "OPD Payment Receipt";
+    const isIpdLayout = normalizedPrintBillType === "IPD";
     const cashBillTopMargin = normalizedPrintBillType === "OPD" ? "2px" : "10px";
+    const headerTopOffset = normalizedPrintBillType === "OPD" ? "-6px" : "0px";
     const printPageRule =
       normalizedPrintBillType === "OPD"
         ? "@page { size: A5 landscape; margin: 8mm; }"
@@ -999,10 +1045,9 @@ const Billing = () => {
     const primaryPanelValue = String(billForPrint?.insurance_provider || "").trim() || "-";
     const insuranceClaimNoValue = String(billForPrint?.insurance_claim_no || "").trim() || "-";
     const specialityValue = String(billForPrint?.speciality || "").trim() || "-";
-    const isAdvanceOnlyPrint = Boolean(options?.advanceOnly);
     const advanceOnlyAmount = Math.max(0, Number(options?.advanceAmount ?? 0) || 0);
     const discountAmount = isAdvanceOnlyPrint ? 0 : (Number(billForPrint?.discount_amount ?? extraDiscount ?? 0) || 0);
-    const logoSrc = `${window.location.origin}${import.meta.env.BASE_URL}bill-logo.jpeg`;
+    const billHeaderImageSrc = `${window.location.origin}${import.meta.env.BASE_URL}bill.jpeg`;
     const billNoText = (billForPrint?.bill_no || "—").trim() || "—";
     const billedByUser =
       (typeof window !== "undefined" ? ((window as any).LoggedInUser as string | undefined) : undefined) ||
@@ -1051,7 +1096,7 @@ const Billing = () => {
       ? [
           {
             line: 1,
-            description: "Advance Payment",
+            description: "Initial Deposit",
             qty: 1,
             rate: advanceOnlyAmount,
             gst: 0,
@@ -1116,7 +1161,7 @@ const Billing = () => {
     const summaryRowsHtml = isAdvanceOnlyPrint
       ? `
                   <tr>
-                    <td class="label">Advance Amount</td>
+                    <td class="label">Initial Deposit</td>
                     <td class="colon">:</td>
                     <td class="value">${money(subtotalAmount)}</td>
                   </tr>
@@ -1140,7 +1185,7 @@ const Billing = () => {
                   ${
                     isIpdLayout
                       ? `<tr>
-                    <td class="label">Advance Amount</td>
+                    <td class="label">Initial Deposit</td>
                     <td class="colon">:</td>
                     <td class="value">${money(advanceAmountValue)}</td>
                   </tr>`
@@ -1165,7 +1210,7 @@ const Billing = () => {
             <div class="detail-row">
               <div class="detail-left">
                 <span class="detail-item">
-                  <span class="label"><strong>Patient ID</strong></span>
+                  <span class="label"><strong>UHID</strong></span>
                   <span class="colon"><strong>:</strong></span>
                   <span class="value">${escapeHtml(selectedPatientCode || "-")}</span>
                 </span>
@@ -1379,10 +1424,9 @@ const Billing = () => {
             ${printPageRule}
             html, body { margin: 0; padding: 0; }
             body { font-family: "Courier New", Courier, monospace; padding: 12px; color: #000; ${printScaleRule} }
-            .bill-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
-            .header-left { display: flex; flex-direction: row; align-items: center; gap: 10px; }
-            .hospital-logo { width: 48px; height: 48px; object-fit: cover; border-radius: 6px; }
-            .hospital-name { margin: 0; font-size: 20px; line-height: 1.15; text-align: left; color: #0b2c6b; font-weight: 700; font-family: Arial, sans-serif; white-space: pre-line; }
+            .bill-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-top: ${headerTopOffset}; }
+            .header-image-wrap { width: 50%; min-width: 50%; text-align: left; }
+            .header-image { display: block; width: 100%; height: auto; object-fit: contain; }
             .hospital-address { margin: 0; font-size: 13px; line-height: 1.4; text-align: right; color: #6b7280; white-space: pre-line; }
             .hospital-address strong { font-weight: 700; }
             .cash-bill { margin: ${cashBillTopMargin} 0 6px; text-align: center; font-family: "Courier New", Courier, monospace; font-size: 18px; font-weight: 700; }
@@ -1429,12 +1473,12 @@ const Billing = () => {
         </head>
         <body>
           <div class="bill-header">
-            <div class="header-left">
-              <img class="hospital-logo" src="${logoSrc}" alt="Hospital Logo" />
-              <h1 class="hospital-name">PKD Nursing Home</h1>
+            <div class="header-image-wrap">
+              <img class="header-image" src="${billHeaderImageSrc}" alt="PKD Nursing Home Header" />
             </div>
             <div class="hospital-address">77, Mahatma Gandhi Mandapam Street
 Pollachi-642001.
+
 <strong>Phone:</strong> 04259-226848
 <strong>Mobile:</strong> 72005-16848</div>
           </div>
@@ -1560,7 +1604,7 @@ Pollachi-642001.
       toast({ title: "Invalid Advance Amount", description: "Advance Amount must be greater than 0.", variant: "destructive" });
       return;
     }
-    // Explicitly bypass Print Bill save/confirm flow and always print as OPD layout.
+    // Explicitly bypass Print Bill save/confirm flow and print using OPD bill layout.
     printBill(selectedBill, { forceBillType: "OPD", advanceOnly: true, advanceAmount: adv });
   };
 
@@ -1625,7 +1669,7 @@ Pollachi-642001.
             <CardHeader><CardTitle className="text-base">Patient Selection</CardTitle></CardHeader>
             <CardContent className="grid grid-cols-1 gap-4">
               <div className="space-y-2">
-                <Label>Patient (Name - Code)</Label>
+                <Label>Patient Name - UHID</Label>
                 <p className="text-xs text-muted-foreground">Search and select a patient using name or patient code.</p>
                 <Input
                   ref={patientLookupRef}
@@ -1849,7 +1893,7 @@ Pollachi-642001.
                 />
               </div>
               <div className="space-y-1">
-                <Label>Advance Amount</Label>
+                <Label>Initial Deposit</Label>
                 <p className="text-xs text-muted-foreground">Mapped to bills_master.advance_payment.</p>
                 <div className="flex items-center gap-2">
                   <Input
@@ -1864,9 +1908,9 @@ Pollachi-642001.
                       setHasBillingChanges(true);
                     }}
                     onFocus={selectAllOnFocus}
-                    placeholder="Advance Amount"
-                    aria-label="Advance Amount"
-                    disabled={disableAdjustments}
+                    placeholder="Initial Deposit"
+                    aria-label="Initial Deposit"
+                    disabled={disableInitialDeposit}
                   />
                   <Button
                     type="button"

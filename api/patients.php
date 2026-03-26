@@ -30,21 +30,30 @@ function read_json_body(): array {
   return is_array($decoded) ? $decoded : [];
 }
 
-function normalize_patient_code(?string $patientCode): ?string {
+function normalize_uhid(?string $patientCode): ?string {
   $value = trim((string)$patientCode);
   if ($value === "") return null;
   return strtoupper($value);
+}
+
+function parse_positive_age(mixed $value): ?int {
+  if ($value === null) return null;
+  $raw = trim((string)$value);
+  if ($raw === "") return null;
+  if (!preg_match('/^\d+$/', $raw)) return null;
+  $age = (int)$raw;
+  return $age > 0 ? $age : null;
 }
 
 function quote_ident(string $name): string {
   return "`" . str_replace("`", "``", $name) . "`";
 }
 
-function fallback_next_patient_code(PDO $pdo): string {
+function fallback_next_uhid(PDO $pdo): string {
   $stmt = $pdo->query(
-    "SELECT MAX(CAST(SUBSTRING_INDEX(patient_code, '-', -1) AS UNSIGNED)) AS max_no
+    "SELECT MAX(CAST(SUBSTRING_INDEX(uhid, '-', -1) AS UNSIGNED)) AS max_no
      FROM patients
-     WHERE patient_code REGEXP '^(PT|PKD)-[0-9]+$'"
+     WHERE uhid REGEXP '^[A-Za-z]+-[0-9]+$'"
   );
   $row = $stmt->fetch(PDO::FETCH_ASSOC);
   $maxNo = (int)($row["max_no"] ?? 5000);
@@ -53,12 +62,12 @@ function fallback_next_patient_code(PDO $pdo): string {
 }
 
 function fk_name_for_table(string $table): string {
-  $base = "fk_" . preg_replace('/[^a-zA-Z0-9_]/', "_", $table) . "_patient_code";
+  $base = "fk_" . preg_replace('/[^a-zA-Z0-9_]/', "_", $table) . "_uhid";
   if (strlen($base) <= 60) return $base;
   return substr($base, 0, 45) . "_" . substr(sha1($table), 0, 14);
 }
 
-function migrate_patient_code_prefix(PDO $pdo, string $fromPrefix, string $toPrefix): array {
+function migrate_uhid_prefix(PDO $pdo, string $fromPrefix, string $toPrefix): array {
   $from = strtoupper(trim($fromPrefix));
   $to = strtoupper(trim($toPrefix));
   if ($from === "" || $to === "" || $from === $to) {
@@ -82,7 +91,7 @@ function migrate_patient_code_prefix(PDO $pdo, string $fromPrefix, string $toPre
     "SELECT TABLE_NAME
      FROM information_schema.COLUMNS
      WHERE TABLE_SCHEMA = :db
-       AND COLUMN_NAME = 'patient_code'
+       AND COLUMN_NAME = 'uhid'
      ORDER BY CASE WHEN TABLE_NAME = 'patients' THEN 0 ELSE 1 END, TABLE_NAME"
   );
   $tablesStmt->execute([":db" => $db]);
@@ -99,8 +108,8 @@ function migrate_patient_code_prefix(PDO $pdo, string $fromPrefix, string $toPre
       $qt = quote_ident($table);
       $stmt = $pdo->query(
         "UPDATE {$qt}
-         SET patient_code = CONCAT({$qTo}, '-', SUBSTRING(patient_code, {$fromLenInt}))
-         WHERE patient_code LIKE {$qFromLike}"
+         SET uhid = CONCAT({$qTo}, '-', SUBSTRING(uhid, {$fromLenInt}))
+         WHERE uhid LIKE {$qFromLike}"
       );
       $affected = (int)$stmt->rowCount();
       $totalRows += $affected;
@@ -123,7 +132,7 @@ function migrate_patient_code_prefix(PDO $pdo, string $fromPrefix, string $toPre
   ];
 }
 
-function enforce_patient_code_foreign_keys(PDO $pdo): array {
+function enforce_uhid_foreign_keys(PDO $pdo): array {
   $dbStmt = $pdo->query("SELECT DATABASE() AS dbname");
   $dbRow = $dbStmt->fetch(PDO::FETCH_ASSOC);
   $db = (string)($dbRow["dbname"] ?? "");
@@ -135,7 +144,7 @@ function enforce_patient_code_foreign_keys(PDO $pdo): array {
     "SELECT TABLE_NAME, IS_NULLABLE
      FROM information_schema.COLUMNS
      WHERE TABLE_SCHEMA = :db
-       AND COLUMN_NAME = 'patient_code'
+       AND COLUMN_NAME = 'uhid'
        AND TABLE_NAME <> 'patients'"
   );
   $tablesStmt->execute([":db" => $db]);
@@ -146,34 +155,34 @@ function enforce_patient_code_foreign_keys(PDO $pdo): array {
      FROM information_schema.COLUMNS
      WHERE TABLE_SCHEMA = :db
        AND TABLE_NAME = 'patients'
-       AND COLUMN_NAME = 'patient_code'
+       AND COLUMN_NAME = 'uhid'
      LIMIT 1"
   );
   $patientMetaStmt->execute([":db" => $db]);
   $patientMeta = $patientMetaStmt->fetch(PDO::FETCH_ASSOC);
   if (!$patientMeta) {
-    throw new RuntimeException("patients.patient_code metadata not found.");
+    throw new RuntimeException("patients.uhid metadata not found.");
   }
   $parentColumnType = (string)$patientMeta["COLUMN_TYPE"];
   $parentCharset = (string)($patientMeta["CHARACTER_SET_NAME"] ?? "");
   $parentCollation = (string)($patientMeta["COLLATION_NAME"] ?? "");
   $safeParentCollation = preg_replace('/[^a-zA-Z0-9_]/', '', $parentCollation);
   $joinExpr = $safeParentCollation !== ""
-    ? ("p.`patient_code` = x.`patient_code` COLLATE " . $safeParentCollation)
-    : "p.`patient_code` = x.`patient_code`";
+    ? ("p.`uhid` = x.`uhid` COLLATE " . $safeParentCollation)
+    : "p.`uhid` = x.`uhid`";
 
   $parentIdxStmt = $pdo->prepare(
     "SELECT COUNT(*) AS c
      FROM information_schema.STATISTICS
      WHERE TABLE_SCHEMA = :db
        AND TABLE_NAME = 'patients'
-       AND COLUMN_NAME = 'patient_code'
+       AND COLUMN_NAME = 'uhid'
        AND NON_UNIQUE = 0"
   );
   $parentIdxStmt->execute([":db" => $db]);
   $hasUniqueParentKey = ((int)($parentIdxStmt->fetch(PDO::FETCH_ASSOC)["c"] ?? 0)) > 0;
   if (!$hasUniqueParentKey) {
-    $pdo->exec("ALTER TABLE `patients` ADD UNIQUE INDEX `uq_patients_patient_code` (`patient_code`)");
+    $pdo->exec("ALTER TABLE `patients` ADD UNIQUE INDEX `uq_patients_uhid` (`uhid`)");
   }
 
   $pkStmt = $pdo->prepare(
@@ -186,7 +195,7 @@ function enforce_patient_code_foreign_keys(PDO $pdo): array {
   $pkStmt->execute([":db" => $db]);
   $hasPrimary = ((int)($pkStmt->fetch(PDO::FETCH_ASSOC)["c"] ?? 0)) > 0;
   if (!$hasPrimary) {
-    $pdo->exec("ALTER TABLE `patients` ADD PRIMARY KEY (`patient_code`)");
+    $pdo->exec("ALTER TABLE `patients` ADD PRIMARY KEY (`uhid`)");
   }
 
   $details = [];
@@ -201,7 +210,7 @@ function enforce_patient_code_foreign_keys(PDO $pdo): array {
        FROM information_schema.KEY_COLUMN_USAGE
        WHERE TABLE_SCHEMA = :db
          AND TABLE_NAME = :table
-         AND COLUMN_NAME = 'patient_code'
+         AND COLUMN_NAME = 'uhid'
          AND REFERENCED_TABLE_NAME IS NOT NULL"
     );
     $fkStmt->execute([
@@ -222,16 +231,16 @@ function enforce_patient_code_foreign_keys(PDO $pdo): array {
     $nullSql = $nullable ? " NULL" : " NOT NULL";
     $pdo->exec(
       "ALTER TABLE {$qt}
-       MODIFY COLUMN `patient_code` {$parentColumnType}{$charsetSql}{$collationSql}{$nullSql}"
+       MODIFY COLUMN `uhid` {$parentColumnType}{$charsetSql}{$collationSql}{$nullSql}"
     );
 
     $orphansSql = "SELECT COUNT(*) AS c
       FROM {$qt} x
       LEFT JOIN `patients` p ON {$joinExpr}
-      WHERE x.`patient_code` IS NOT NULL
+      WHERE x.`uhid` IS NOT NULL
         AND (
-          TRIM(x.`patient_code`) = ''
-          OR p.`patient_code` IS NULL
+          TRIM(x.`uhid`) = ''
+          OR p.`uhid` IS NULL
         )";
     $orphans = (int)($pdo->query($orphansSql)->fetch(PDO::FETCH_ASSOC)["c"] ?? 0);
     $cleaned = 0;
@@ -241,11 +250,11 @@ function enforce_patient_code_foreign_keys(PDO $pdo): array {
         $cleaned = (int)$pdo->exec(
           "UPDATE {$qt} x
            LEFT JOIN `patients` p ON {$joinExpr}
-           SET x.`patient_code` = NULL
-           WHERE x.`patient_code` IS NOT NULL
+           SET x.`uhid` = NULL
+           WHERE x.`uhid` IS NOT NULL
              AND (
-               TRIM(x.`patient_code`) = ''
-               OR p.`patient_code` IS NULL
+               TRIM(x.`uhid`) = ''
+               OR p.`uhid` IS NULL
              )"
         );
       } else {
@@ -253,10 +262,10 @@ function enforce_patient_code_foreign_keys(PDO $pdo): array {
           "DELETE x
            FROM {$qt} x
            LEFT JOIN `patients` p ON {$joinExpr}
-           WHERE x.`patient_code` IS NOT NULL
+           WHERE x.`uhid` IS NOT NULL
              AND (
-               TRIM(x.`patient_code`) = ''
-               OR p.`patient_code` IS NULL
+               TRIM(x.`uhid`) = ''
+               OR p.`uhid` IS NULL
              )"
         );
       }
@@ -267,7 +276,7 @@ function enforce_patient_code_foreign_keys(PDO $pdo): array {
        FROM information_schema.STATISTICS
        WHERE TABLE_SCHEMA = :db
          AND TABLE_NAME = :table
-         AND COLUMN_NAME = 'patient_code'"
+         AND COLUMN_NAME = 'uhid'"
     );
     $idxStmt->execute([
       ":db" => $db,
@@ -276,18 +285,18 @@ function enforce_patient_code_foreign_keys(PDO $pdo): array {
     $hasIndex = ((int)($idxStmt->fetch(PDO::FETCH_ASSOC)["c"] ?? 0)) > 0;
 
     if (!$hasIndex) {
-      $idxName = "idx_" . preg_replace('/[^a-zA-Z0-9_]/', "_", $table) . "_patient_code";
+      $idxName = "idx_" . preg_replace('/[^a-zA-Z0-9_]/', "_", $table) . "_uhid";
       if (strlen($idxName) > 64) {
         $idxName = substr($idxName, 0, 49) . "_" . substr(sha1($table), 0, 14);
       }
-      $pdo->exec("ALTER TABLE {$qt} ADD INDEX " . quote_ident($idxName) . " (`patient_code`)");
+      $pdo->exec("ALTER TABLE {$qt} ADD INDEX " . quote_ident($idxName) . " (`uhid`)");
     }
 
     $fkName = fk_name_for_table($table);
     $pdo->exec(
       "ALTER TABLE {$qt}
        ADD CONSTRAINT " . quote_ident($fkName) . "
-       FOREIGN KEY (`patient_code`) REFERENCES `patients`(`patient_code`)
+       FOREIGN KEY (`uhid`) REFERENCES `patients`(`uhid`)
        ON UPDATE CASCADE
        ON DELETE CASCADE"
     );
@@ -327,10 +336,10 @@ if ($method === "GET") {
         $pdo->exec(
           "CREATE TABLE `appointments_fk_test` (
             `appt_id` varchar(64) NOT NULL,
-            `patient_code` varchar(32) DEFAULT NULL,
-            KEY `idx_appointments_fk_test_patient_code` (`patient_code`),
-            CONSTRAINT `fk_appointments_fk_test_patient_code`
-              FOREIGN KEY (`patient_code`) REFERENCES `patients`(`patient_code`)
+            `uhid` varchar(32) DEFAULT NULL,
+            KEY `idx_appointments_fk_test_uhid` (`uhid`),
+            CONSTRAINT `fk_appointments_fk_test_uhid`
+              FOREIGN KEY (`uhid`) REFERENCES `patients`(`uhid`)
               ON UPDATE CASCADE ON DELETE CASCADE
           ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
         );
@@ -384,7 +393,7 @@ if ($method === "GET") {
         $pdo->exec(
           "CREATE TABLE `appointments_new_fk` (
             `appt_id` varchar(64) NOT NULL,
-            `patient_code` varchar(32) DEFAULT NULL,
+            `uhid` varchar(32) DEFAULT NULL,
             `doctor_name` varchar(191) NOT NULL,
             `appointment_date` date NOT NULL,
             `appointment_time` varchar(32) NOT NULL,
@@ -392,17 +401,17 @@ if ($method === "GET") {
             `status` enum('Confirmed','Pending','Cancelled') NOT NULL DEFAULT 'Pending',
             `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
             `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
-            KEY `idx_appointments_patient_code` (`patient_code`),
-            CONSTRAINT `fk_appointments_patient_code`
-              FOREIGN KEY (`patient_code`) REFERENCES `patients`(`patient_code`)
+            KEY `idx_appointments_uhid` (`uhid`),
+            CONSTRAINT `fk_appointments_uhid`
+              FOREIGN KEY (`uhid`) REFERENCES `patients`(`uhid`)
               ON UPDATE CASCADE ON DELETE CASCADE
           ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
         );
 
         $pdo->exec(
           "INSERT INTO `appointments_new_fk`
-           (`appt_id`, `patient_code`, `doctor_name`, `appointment_date`, `appointment_time`, `appointment_type`, `status`, `created_at`, `updated_at`)
-           SELECT `appt_id`, `patient_code`, `doctor_name`, `appointment_date`, `appointment_time`, `appointment_type`, `status`, `created_at`, `updated_at`
+           (`appt_id`, `uhid`, `doctor_name`, `appointment_date`, `appointment_time`, `appointment_type`, `status`, `created_at`, `updated_at`)
+           SELECT `appt_id`, `uhid`, `doctor_name`, `appointment_date`, `appointment_time`, `appointment_type`, `status`, `created_at`, `updated_at`
            FROM `appointments`"
         );
 
@@ -427,7 +436,7 @@ if ($method === "GET") {
 
         echo json_encode([
           "ok" => true,
-          "message" => "appointments rebuilt with patient_code FK",
+          "message" => "appointments rebuilt with uhid FK",
           "inbound_fks_restored" => count($inbound),
         ]);
         exit;
@@ -438,29 +447,29 @@ if ($method === "GET") {
       }
     }
 
-    if ((string)($_GET["action"] ?? "") === "inspect_patient_code_fk_state") {
+    if ((string)($_GET["action"] ?? "") === "inspect_uhid_fk_state") {
       $db = (string)($pdo->query("SELECT DATABASE() AS dbname")->fetch(PDO::FETCH_ASSOC)["dbname"] ?? "");
       $parentMetaStmt = $pdo->prepare(
         "SELECT COLLATION_NAME
          FROM information_schema.COLUMNS
          WHERE TABLE_SCHEMA = :db
            AND TABLE_NAME = 'patients'
-           AND COLUMN_NAME = 'patient_code'
+           AND COLUMN_NAME = 'uhid'
          LIMIT 1"
       );
       $parentMetaStmt->execute([":db" => $db]);
       $parentCollation = (string)($parentMetaStmt->fetch(PDO::FETCH_ASSOC)["COLLATION_NAME"] ?? "");
       $safeParentCollation = preg_replace('/[^a-zA-Z0-9_]/', '', $parentCollation);
       $joinExpr = $safeParentCollation !== ""
-        ? ("p.patient_code = t.patient_code COLLATE " . $safeParentCollation)
-        : "p.patient_code = t.patient_code";
+        ? ("p.uhid = t.uhid COLLATE " . $safeParentCollation)
+        : "p.uhid = t.uhid";
       $tablesStmt = $pdo->prepare(
         "SELECT c.TABLE_NAME, c.IS_NULLABLE, c.COLUMN_TYPE, c.CHARACTER_SET_NAME, c.COLLATION_NAME, t.ENGINE
          FROM information_schema.COLUMNS c
          JOIN information_schema.TABLES t
            ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME
          WHERE c.TABLE_SCHEMA = :db
-           AND c.COLUMN_NAME = 'patient_code'
+           AND c.COLUMN_NAME = 'uhid'
          ORDER BY c.TABLE_NAME"
       );
       $tablesStmt->execute([":db" => $db]);
@@ -470,10 +479,10 @@ if ($method === "GET") {
         $qt = quote_ident($tableName);
         $counts = $pdo->query(
           "SELECT
-             SUM(CASE WHEN t.patient_code IS NOT NULL THEN 1 ELSE 0 END) AS non_null_count,
-             SUM(CASE WHEN t.patient_code IS NOT NULL AND TRIM(t.patient_code) = '' THEN 1 ELSE 0 END) AS blank_count,
-             SUM(CASE WHEN t.patient_code IS NOT NULL AND TRIM(t.patient_code) <> '' THEN 1 ELSE 0 END) AS valued_count,
-             SUM(CASE WHEN t.patient_code IS NOT NULL AND TRIM(t.patient_code) <> '' AND p.patient_code IS NULL THEN 1 ELSE 0 END) AS orphan_count
+             SUM(CASE WHEN t.uhid IS NOT NULL THEN 1 ELSE 0 END) AS non_null_count,
+             SUM(CASE WHEN t.uhid IS NOT NULL AND TRIM(t.uhid) = '' THEN 1 ELSE 0 END) AS blank_count,
+             SUM(CASE WHEN t.uhid IS NOT NULL AND TRIM(t.uhid) <> '' THEN 1 ELSE 0 END) AS valued_count,
+             SUM(CASE WHEN t.uhid IS NOT NULL AND TRIM(t.uhid) <> '' AND p.uhid IS NULL THEN 1 ELSE 0 END) AS orphan_count
            FROM {$qt} t
            LEFT JOIN patients p ON {$joinExpr}"
         )->fetch(PDO::FETCH_ASSOC);
@@ -488,7 +497,7 @@ if ($method === "GET") {
         "SELECT TABLE_NAME, INDEX_NAME, NON_UNIQUE
          FROM information_schema.STATISTICS
          WHERE TABLE_SCHEMA = :db
-           AND COLUMN_NAME = 'patient_code'
+           AND COLUMN_NAME = 'uhid'
          ORDER BY TABLE_NAME, INDEX_NAME"
       );
       $idxStmt->execute([":db" => $db]);
@@ -498,7 +507,7 @@ if ($method === "GET") {
         "SELECT TABLE_NAME, CONSTRAINT_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
          FROM information_schema.KEY_COLUMN_USAGE
          WHERE TABLE_SCHEMA = :db
-           AND COLUMN_NAME = 'patient_code'
+           AND COLUMN_NAME = 'uhid'
            AND REFERENCED_TABLE_NAME IS NOT NULL
          ORDER BY TABLE_NAME, CONSTRAINT_NAME"
       );
@@ -515,23 +524,23 @@ if ($method === "GET") {
       exit;
     }
 
-    if ((string)($_GET["action"] ?? "") === "enforce_patient_code_fks") {
-      $result = enforce_patient_code_foreign_keys($pdo);
+    if ((string)($_GET["action"] ?? "") === "enforce_uhid_fks") {
+      $result = enforce_uhid_foreign_keys($pdo);
       echo json_encode(["ok" => true] + $result);
       exit;
     }
 
-    if ((string)($_GET["action"] ?? "") === "migrate_patient_code_prefix") {
+    if ((string)($_GET["action"] ?? "") === "migrate_uhid_prefix") {
       $fromPrefix = isset($_GET["from"]) ? (string)$_GET["from"] : "PT";
       $toPrefix = isset($_GET["to"]) ? (string)$_GET["to"] : "PKD";
-      $result = migrate_patient_code_prefix($pdo, $fromPrefix, $toPrefix);
+      $result = migrate_uhid_prefix($pdo, $fromPrefix, $toPrefix);
       echo json_encode(["ok" => true] + $result);
       exit;
     }
 
     $idExpr = column_exists($pdo, "patients", "id")
       ? "id"
-      : "patient_code AS id";
+      : "uhid AS id";
     $notesExpr = column_exists($pdo, "patients", "notes")
       ? "notes"
       : "NULL AS notes";
@@ -539,9 +548,9 @@ if ($method === "GET") {
       ? "address"
       : "location AS address";
     $stmt = $pdo->query(
-      "SELECT {$idExpr}, patient_code, name, age, gender, mobile, location, {$addressExpr}, status, registered_date, initials, {$notesExpr}
+      "SELECT {$idExpr}, uhid, name, age, gender, mobile, location, {$addressExpr}, status, registered_date, initials, {$notesExpr}
        FROM patients
-       ORDER BY patient_code DESC"
+       ORDER BY uhid DESC"
     );
     echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC));
     exit;
@@ -564,17 +573,15 @@ if ($method === "POST") {
     }
 
     $hasNotes = column_exists($pdo, "patients", "notes");
-    $patientCode = "";
-    if (function_exists("next_patient_code")) {
-      try {
-        $patientCode = next_patient_code($pdo);
-      } catch (Throwable $ignored) {
-        $patientCode = fallback_next_patient_code($pdo);
-      }
-    } else {
-      $patientCode = fallback_next_patient_code($pdo);
+    // Always generate uhid from patients table only:
+    // PKD-(max numeric suffix in patients + 1)
+    $patientCode = fallback_next_uhid($pdo);
+    $age = parse_positive_age($body["age"] ?? null);
+    if ($age === null) {
+      http_response_code(400);
+      echo json_encode(["message" => "Invalid age"]);
+      exit;
     }
-    $age = isset($body["age"]) ? (int)$body["age"] : 0;
     $gender = trim((string)($body["gender"] ?? "Male"));
     $mobile = trim((string)($body["mobile"] ?? ""));
     $status = trim((string)($body["status"] ?? "Outpatient"));
@@ -583,11 +590,11 @@ if ($method === "POST") {
 
     if ($hasNotes) {
       $stmt = $pdo->prepare(
-        "INSERT INTO patients (patient_code, name, age, gender, mobile, location, status, registered_date, initials, notes)
-         VALUES (:patient_code, :name, :age, :gender, :mobile, :location, :status, :registered_date, :initials, :notes)"
+        "INSERT INTO patients (uhid, name, age, gender, mobile, location, status, registered_date, initials, notes)
+         VALUES (:uhid, :name, :age, :gender, :mobile, :location, :status, :registered_date, :initials, :notes)"
       );
       $stmt->execute([
-        ":patient_code" => $patientCode,
+        ":uhid" => $patientCode,
         ":name" => $name,
         ":age" => $age,
         ":gender" => $gender !== "" ? $gender : "Male",
@@ -600,11 +607,11 @@ if ($method === "POST") {
       ]);
     } else {
       $stmt = $pdo->prepare(
-        "INSERT INTO patients (patient_code, name, age, gender, mobile, location, status, registered_date, initials)
-         VALUES (:patient_code, :name, :age, :gender, :mobile, :location, :status, :registered_date, :initials)"
+        "INSERT INTO patients (uhid, name, age, gender, mobile, location, status, registered_date, initials)
+         VALUES (:uhid, :name, :age, :gender, :mobile, :location, :status, :registered_date, :initials)"
       );
       $stmt->execute([
-        ":patient_code" => $patientCode,
+        ":uhid" => $patientCode,
         ":name" => $name,
         ":age" => $age,
         ":gender" => $gender !== "" ? $gender : "Male",
@@ -632,7 +639,7 @@ if ($method === "POST") {
       );
     }
 
-    echo json_encode(["ok" => true, "id" => $patientCode, "patient_code" => $patientCode]);
+    echo json_encode(["ok" => true, "id" => $patientCode, "uhid" => $patientCode]);
     exit;
   } catch (Throwable $e) {
     http_response_code(500);
@@ -661,17 +668,18 @@ if ($method === "PUT") {
 
     $hasId = column_exists($pdo, "patients", "id");
     $hasNotes = column_exists($pdo, "patients", "notes");
-    $where = $hasId ? "(patient_code = :id OR id = :id)" : "patient_code = :id";
-    $existsStmt = $pdo->prepare("SELECT COUNT(*) AS c FROM patients WHERE {$where}");
+    $where = $hasId ? "(uhid = :id OR id = :id)" : "uhid = :id";
+    $existsStmt = $pdo->prepare("SELECT age FROM patients WHERE {$where} LIMIT 1");
     $existsStmt->execute([":id" => $id]);
-    $existsRow = $existsStmt->fetch(PDO::FETCH_ASSOC);
-    if ((int)($existsRow["c"] ?? 0) === 0) {
+    $existingPatient = $existsStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+    if ($existingPatient === null) {
       http_response_code(404);
       echo json_encode(["message" => "Patient not found"]);
       exit;
     }
 
-    $age = isset($body["age"]) ? (int)$body["age"] : 0;
+    $parsedAge = parse_positive_age($body["age"] ?? null);
+    $age = $parsedAge !== null ? $parsedAge : (int)($existingPatient["age"] ?? 0);
     $gender = trim((string)($body["gender"] ?? "Male"));
     $mobile = trim((string)($body["mobile"] ?? ""));
     $status = trim((string)($body["status"] ?? "Outpatient"));
@@ -765,10 +773,10 @@ if ($method === "DELETE") {
     }
 
     $hasId = column_exists($pdo, "patients", "id");
-    $where = $hasId ? "(patient_code = :id OR id = :id)" : "patient_code = :id";
+    $where = $hasId ? "(uhid = :id OR id = :id)" : "uhid = :id";
 
     $beforeStmt = $pdo->prepare(
-      "SELECT patient_code, name, age, gender, mobile, location, status, registered_date, initials
+      "SELECT uhid, name, age, gender, mobile, location, status, registered_date, initials
        FROM patients
        WHERE {$where}
        LIMIT 1"
@@ -797,10 +805,10 @@ if ($method === "DELETE") {
         "Patients",
         "DELETE",
         "patients",
-        strtoupper((string)($before["patient_code"] ?? $id)),
+        strtoupper((string)($before["uhid"] ?? $id)),
         [
           "deleted" => true,
-          "patient_code" => $before["patient_code"] ?? strtoupper($id),
+          "uhid" => $before["uhid"] ?? strtoupper($id),
           "name" => $before["name"] ?? null,
           "age" => isset($before["age"]) ? (int)$before["age"] : null,
           "gender" => $before["gender"] ?? null,

@@ -245,18 +245,18 @@ function create_bill_for_new_opd_visit($pdo, $patientCode, $opdId, $doctorName, 
   }
 
   $masterCols = [
-    "bill_no", "patient_code", "bill_date", "bill_type",
+    "bill_no", "uhid", "bill_date", "bill_type",
     "subtotal", "discount_amount", "taxable_amount", "tax_amount", "round_off",
     "total_amount", "paid_amount", "balance_amount", "payment_status", "payment_mode", "notes"
   ];
   $masterVals = [
-    ":bill_no", ":patient_code", ":bill_date", ":bill_type",
+    ":bill_no", ":uhid", ":bill_date", ":bill_type",
     ":subtotal", ":discount_amount", ":taxable_amount", ":tax_amount", ":round_off",
     ":total_amount", ":paid_amount", ":balance_amount", ":payment_status", ":payment_mode", ":notes"
   ];
   $masterParams = [
     ":bill_no" => $billNo,
-    ":patient_code" => $patientCode,
+    ":uhid" => $patientCode,
     ":bill_date" => $billDate,
     ":bill_type" => "OPD",
     ":subtotal" => $subtotal,
@@ -399,33 +399,33 @@ function update_fk_references($pdo, $parentTable, $parentColumn, $oldValue, $new
 }
 
 function resolve_patient($pdo, $patientCodeInput, $patientIdInput) {
-  if (!column_exists($pdo, "patients", "patient_code")) return ["ok" => false];
+  if (!column_exists($pdo, "patients", "uhid")) return ["ok" => false];
 
   $patientsHasId = column_exists($pdo, "patients", "id");
   $patientCode = is_string($patientCodeInput) ? trim($patientCodeInput) : "";
   $patientId = is_string($patientIdInput) ? trim($patientIdInput) : "";
 
   if ($patientCode === "" && $patientId !== "" && $patientsHasId) {
-    $stmt = $pdo->prepare("SELECT patient_code FROM patients WHERE id = :id LIMIT 1");
+    $stmt = $pdo->prepare("SELECT uhid FROM patients WHERE id = :id LIMIT 1");
     $stmt->execute([":id" => $patientId]);
     $row = $stmt->fetch(PDO::FETCH_ASSOC);
-    $patientCode = isset($row["patient_code"]) ? (string)$row["patient_code"] : "";
+    $patientCode = isset($row["uhid"]) ? (string)$row["uhid"] : "";
   }
   if ($patientCode === "") return ["ok" => false];
 
-  $select = "patient_code, " . ($patientsHasId ? "id" : "NULL AS id") . ", "
+  $select = "uhid, " . ($patientsHasId ? "id" : "NULL AS id") . ", "
     . (column_exists($pdo, "patients", "name") ? "name" : "NULL AS name") . ", "
     . (column_exists($pdo, "patients", "age") ? "age" : "NULL AS age") . ", "
     . (column_exists($pdo, "patients", "gender") ? "gender" : "NULL AS gender") . ", "
     . (column_exists($pdo, "patients", "location") ? "location" : "NULL AS location");
-  $stmt = $pdo->prepare("SELECT {$select} FROM patients WHERE patient_code = :patient_code LIMIT 1");
-  $stmt->execute([":patient_code" => $patientCode]);
+  $stmt = $pdo->prepare("SELECT {$select} FROM patients WHERE uhid = :uhid LIMIT 1");
+  $stmt->execute([":uhid" => $patientCode]);
   $row = $stmt->fetch(PDO::FETCH_ASSOC);
   if (!$row) return ["ok" => false];
 
   return [
     "ok" => true,
-    "patient_code" => (string)$row["patient_code"],
+    "uhid" => (string)$row["uhid"],
     "patient_id" => isset($row["id"]) ? (string)$row["id"] : null,
     "name" => isset($row["name"]) ? (string)$row["name"] : "",
     "age" => isset($row["age"]) ? (int)$row["age"] : 0,
@@ -537,15 +537,24 @@ if ($method === "GET") {
     $whereSql = $hasVisitDate ? "WHERE v.visit_date >= " . $pdo->quote($today) : "";
     $whereSqlNoAlias = $hasVisitDate ? "WHERE visit_date >= " . $pdo->quote($today) : "";
     $hasPatientsTable = table_exists($pdo, "patients");
-    $canJoinPatients = $hasPatientsTable
-      && column_exists($pdo, "opd_visits", "patient_code")
-      && column_exists($pdo, "patients", "patient_code");
+    $canJoinPatients = $hasPatientsTable && column_exists($pdo, "patients", "uhid");
 
     if ($canJoinPatients) {
+      $joinConditions = [];
+      if (column_exists($pdo, "opd_visits", "uhid")) {
+        $joinConditions[] = "(NULLIF(TRIM(v.uhid), '') IS NOT NULL AND p.uhid = v.uhid)";
+      }
+      if (column_exists($pdo, "opd_visits", "patient_id") && column_exists($pdo, "patients", "id")) {
+        $joinConditions[] = "(NULLIF(TRIM(v.patient_id), '') IS NOT NULL AND CAST(p.id AS CHAR) = CAST(v.patient_id AS CHAR))";
+      }
+      if (column_exists($pdo, "opd_visits", "patient_name") && column_exists($pdo, "patients", "name")) {
+        $joinConditions[] = "(NULLIF(TRIM(v.patient_name), '') IS NOT NULL AND LOWER(TRIM(p.name)) = LOWER(TRIM(v.patient_name)))";
+      }
+      $joinOn = count($joinConditions) > 0 ? implode(" OR ", $joinConditions) : "1=0";
       $rows = $pdo->query(
-        "SELECT v.*, p.name AS linked_patient_name, p.location AS linked_location
+        "SELECT v.*, p.uhid AS linked_patient_uhid, p.name AS linked_patient_name, p.location AS linked_location
          FROM opd_visits v
-         LEFT JOIN patients p ON p.patient_code = v.patient_code
+         LEFT JOIN patients p ON {$joinOn}
          {$whereSql}
          ORDER BY {$orderBy}
          LIMIT {$limit}"
@@ -565,19 +574,19 @@ if ($method === "GET") {
       }
       $paymentById = latest_bill_status_map($pdo, $linkCol, $opdIds);
     }
-    if (column_exists($pdo, "bills_master", "patient_code")) {
+    if (column_exists($pdo, "bills_master", "uhid")) {
       $patientCodes = [];
       foreach ($rows as $r) {
-        $pc = isset($r["patient_code"]) ? trim((string)$r["patient_code"]) : "";
+        $pc = isset($r["uhid"]) ? trim((string)$r["uhid"]) : "";
         if ($pc !== "") $patientCodes[] = $pc;
       }
-      $paymentByPatientCode = latest_bill_status_map($pdo, "patient_code", $patientCodes);
+      $paymentByPatientCode = latest_bill_status_map($pdo, "uhid", $patientCodes);
     }
 
     $out = [];
     foreach ($rows as $row) {
       $idValue = $idColumn !== null && isset($row[$idColumn]) ? (string)$row[$idColumn] : "";
-      $pc = isset($row["patient_code"]) ? trim((string)$row["patient_code"]) : "";
+      $pc = isset($row["uhid"]) ? trim((string)$row["uhid"]) : "";
       $paymentStatus = "Unpaid";
       if ($idValue !== "" && isset($paymentById[$idValue])) {
         $paymentStatus = $paymentById[$idValue];
@@ -586,7 +595,9 @@ if ($method === "GET") {
       }
       $out[] = [
         "id" => $idValue,
-        "patient_code" => isset($row["patient_code"]) ? (string)$row["patient_code"] : "",
+        "uhid" => isset($row["uhid"]) && trim((string)$row["uhid"]) !== ""
+          ? (string)$row["uhid"]
+          : (isset($row["linked_patient_uhid"]) ? (string)$row["linked_patient_uhid"] : ""),
         "patient_id" => isset($row["patient_id"]) ? (string)$row["patient_id"] : "",
         "patient_name" => isset($row["linked_patient_name"]) && trim((string)$row["linked_patient_name"]) !== ""
           ? (string)$row["linked_patient_name"]
@@ -616,8 +627,8 @@ if ($method === "POST") {
   try {
     ensure_opd_schema($pdo);
     $body = read_json_body();
-    if (!isset($body["patient_code"]) || trim((string)$body["patient_code"]) === "") {
-      http_response_code(400); echo json_encode(["message" => "Missing field: patient_code"]); exit;
+    if (!isset($body["uhid"]) || trim((string)$body["uhid"]) === "") {
+      http_response_code(400); echo json_encode(["message" => "Missing field: uhid"]); exit;
     }
     if (!isset($body["doctor_name"]) || trim((string)$body["doctor_name"]) === "") {
       http_response_code(400); echo json_encode(["message" => "Missing field: doctor_name"]); exit;
@@ -626,9 +637,9 @@ if ($method === "POST") {
       http_response_code(400); echo json_encode(["message" => "Missing field: visit_time"]); exit;
     }
 
-    $patient = resolve_patient($pdo, isset($body["patient_code"]) ? $body["patient_code"] : null, isset($body["patient_id"]) ? $body["patient_id"] : null);
+    $patient = resolve_patient($pdo, isset($body["uhid"]) ? $body["uhid"] : null, isset($body["patient_id"]) ? $body["patient_id"] : null);
     if (!$patient["ok"]) {
-      http_response_code(400); echo json_encode(["message" => "Patient code not found in Patients table."]); exit;
+      http_response_code(400); echo json_encode(["message" => "UHID not found in Patients table."]); exit;
     }
 
     $idColumn = opd_id_column($pdo);
@@ -645,7 +656,7 @@ if ($method === "POST") {
         ? trim((string)$body["appt_id"])
         : null;
     }
-    if (column_exists($pdo, "opd_visits", "patient_code")) { $columns[] = "patient_code"; $values[] = ":patient_code"; $params[":patient_code"] = $patient["patient_code"]; }
+    if (column_exists($pdo, "opd_visits", "uhid")) { $columns[] = "uhid"; $values[] = ":uhid"; $params[":uhid"] = $patient["uhid"]; }
     if (column_exists($pdo, "opd_visits", "patient_id")) { $columns[] = "patient_id"; $values[] = ":patient_id"; $params[":patient_id"] = $patient["patient_id"]; }
     if (column_exists($pdo, "opd_visits", "patient_name")) { $columns[] = "patient_name"; $values[] = ":patient_name"; $params[":patient_name"] = isset($body["patient_name"]) ? trim((string)$body["patient_name"]) : $patient["name"]; }
     if (column_exists($pdo, "opd_visits", "age")) { $columns[] = "age"; $values[] = ":age"; $params[":age"] = max(0, (int)($body["age"] ?? $patient["age"])); }
@@ -665,7 +676,7 @@ if ($method === "POST") {
 
     $bill = create_bill_for_new_opd_visit(
       $pdo,
-      $patient["patient_code"],
+      $patient["uhid"],
       $opdId,
       trim((string)$body["doctor_name"]),
       isset($params[":visit_date"]) ? (string)$params[":visit_date"] : date("Y-m-d"),
@@ -673,7 +684,7 @@ if ($method === "POST") {
     );
 
     $pdo->commit();
-    journal_activity($pdo, $patient["patient_code"], "opd_visits", "CREATE", "opd_visits", $opdId);
+    journal_activity($pdo, $patient["uhid"], "opd_visits", "CREATE", "opd_visits", $opdId);
     echo json_encode(["ok" => true, "id" => $opdId, "bill" => $bill]);
   } catch (Throwable $e) {
     if ($pdo->inTransaction()) $pdo->rollBack();
@@ -691,12 +702,12 @@ if ($method === "PUT") {
     $idColumn = opd_id_column($pdo);
     if ($idColumn === null) { http_response_code(500); echo json_encode(["message" => "OPD visits identifier column not found."]); exit; }
     $body = read_json_body();
-    $patient = resolve_patient($pdo, isset($body["patient_code"]) ? $body["patient_code"] : null, isset($body["patient_id"]) ? $body["patient_id"] : null);
-    if (!$patient["ok"]) { http_response_code(400); echo json_encode(["message" => "Patient code not found in Patients table."]); exit; }
+    $patient = resolve_patient($pdo, isset($body["uhid"]) ? $body["uhid"] : null, isset($body["patient_id"]) ? $body["patient_id"] : null);
+    if (!$patient["ok"]) { http_response_code(400); echo json_encode(["message" => "UHID not found in Patients table."]); exit; }
 
     $setParts = [];
     $params = [":id" => $id];
-    if (column_exists($pdo, "opd_visits", "patient_code")) { $setParts[] = "patient_code = :patient_code"; $params[":patient_code"] = $patient["patient_code"]; }
+    if (column_exists($pdo, "opd_visits", "uhid")) { $setParts[] = "uhid = :uhid"; $params[":uhid"] = $patient["uhid"]; }
     if (column_exists($pdo, "opd_visits", "patient_id")) { $setParts[] = "patient_id = :patient_id"; $params[":patient_id"] = $patient["patient_id"]; }
     if (column_exists($pdo, "opd_visits", "patient_name")) { $setParts[] = "patient_name = :patient_name"; $params[":patient_name"] = isset($body["patient_name"]) ? trim((string)$body["patient_name"]) : $patient["name"]; }
     if (column_exists($pdo, "opd_visits", "age")) { $setParts[] = "age = :age"; $params[":age"] = max(0, (int)($body["age"] ?? $patient["age"])); }
@@ -711,7 +722,7 @@ if ($method === "PUT") {
 
     $sql = "UPDATE opd_visits SET " . implode(", ", $setParts) . " WHERE {$idColumn} = :id";
     $pdo->prepare($sql)->execute($params);
-    journal_activity($pdo, $patient["patient_code"], "opd_visits", "UPDATE", "opd_visits", $id);
+    journal_activity($pdo, $patient["uhid"], "opd_visits", "UPDATE", "opd_visits", $id);
     echo json_encode(["ok" => true, "id" => $id]);
   } catch (Throwable $e) {
     http_response_code(500);

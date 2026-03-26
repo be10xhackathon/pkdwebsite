@@ -236,34 +236,34 @@ function ensure_patients_master_and_appointments_schema(PDO $pdo): void {
   ensure_appointments_appt_id($pdo);
   $patientsHasId = column_exists($pdo, "patients", "id");
 
-  // Ensure appointments.patient_code FK points to patients.patient_code.
-  $fkStmt = $pdo->query("SELECT CONSTRAINT_NAME, REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='appointments' AND COLUMN_NAME='patient_code' AND REFERENCED_TABLE_NAME='patients' LIMIT 1");
+  // Ensure appointments.uhid FK points to patients.uhid.
+  $fkStmt = $pdo->query("SELECT CONSTRAINT_NAME, REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='appointments' AND COLUMN_NAME='uhid' AND REFERENCED_TABLE_NAME='patients' LIMIT 1");
   $fkRow = $fkStmt->fetch();
 
-  if ($fkRow && !empty($fkRow["CONSTRAINT_NAME"]) && ($fkRow["REFERENCED_COLUMN_NAME"] ?? "") !== "patient_code") {
+  if ($fkRow && !empty($fkRow["CONSTRAINT_NAME"]) && ($fkRow["REFERENCED_COLUMN_NAME"] ?? "") !== "uhid") {
     $fkName = str_replace("`", "``", (string)$fkRow["CONSTRAINT_NAME"]);
     $pdo->exec("ALTER TABLE appointments DROP FOREIGN KEY `{$fkName}`");
   }
 
-  // Convert any appointment links still using patients.id to patients.patient_code.
+  // Convert any appointment links still using patients.id to patients.uhid.
   if ($patientsHasId) {
-    $pdo->exec("UPDATE appointments a INNER JOIN patients p ON a.patient_code = p.id SET a.patient_code = p.patient_code");
+    $pdo->exec("UPDATE appointments a INNER JOIN patients p ON a.uhid = p.id SET a.uhid = p.uhid");
   }
-  $pdo->exec("ALTER TABLE appointments MODIFY patient_code VARCHAR(32) NULL");
+  $pdo->exec("ALTER TABLE appointments MODIFY uhid VARCHAR(32) NULL");
 
-  $fkStmtAfter = $pdo->query("SELECT CONSTRAINT_NAME, REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='appointments' AND COLUMN_NAME='patient_code' AND REFERENCED_TABLE_NAME='patients' LIMIT 1");
+  $fkStmtAfter = $pdo->query("SELECT CONSTRAINT_NAME, REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='appointments' AND COLUMN_NAME='uhid' AND REFERENCED_TABLE_NAME='patients' LIMIT 1");
   $fkAfter = $fkStmtAfter->fetch();
-  if (!$fkAfter || ($fkAfter["REFERENCED_COLUMN_NAME"] ?? "") !== "patient_code") {
-    $pdo->exec("ALTER TABLE appointments ADD CONSTRAINT fk_appointments_patient_code FOREIGN KEY (patient_code) REFERENCES patients(patient_code) ON DELETE SET NULL ON UPDATE CASCADE");
+  if (!$fkAfter || ($fkAfter["REFERENCED_COLUMN_NAME"] ?? "") !== "uhid") {
+    $pdo->exec("ALTER TABLE appointments ADD CONSTRAINT fk_appointments_uhid FOREIGN KEY (uhid) REFERENCES patients(uhid) ON DELETE SET NULL ON UPDATE CASCADE");
   }
 
-  // Make patients.patient_code the primary key (master key), keep id as unique for compatibility.
+  // Make patients.uhid the primary key (master key), keep id as unique for compatibility.
   $pkColumns = get_primary_key_columns($pdo, "patients");
-  if (!(count($pkColumns) === 1 && $pkColumns[0] === "patient_code") && $patientsHasId) {
+  if (!(count($pkColumns) === 1 && $pkColumns[0] === "uhid") && $patientsHasId) {
     if (!has_unique_index_on_column($pdo, "patients", "id")) {
       $pdo->exec("ALTER TABLE patients ADD UNIQUE KEY uk_patients_id (id)");
     }
-    $pdo->exec("ALTER TABLE patients DROP PRIMARY KEY, ADD PRIMARY KEY (patient_code)");
+    $pdo->exec("ALTER TABLE patients DROP PRIMARY KEY, ADD PRIMARY KEY (uhid)");
   }
 
   // Remove duplicated patient fields from appointments table.
@@ -286,7 +286,7 @@ if ($_SERVER["REQUEST_METHOD"] === "GET") {
     $limit = isset($_GET["limit"]) ? max(1, min(200, (int)$_GET["limit"])) : 50;
     $stmt = $pdo->query("SELECT
         a.{$idCol} AS id,
-        a.patient_code,
+        a.uhid,
         p.name AS patient_name,
         p.age AS patient_age,
         p.gender AS patient_gender,
@@ -299,7 +299,7 @@ if ($_SERVER["REQUEST_METHOD"] === "GET") {
         a.created_at,
         a.updated_at
       FROM appointments a
-      LEFT JOIN patients p ON p.patient_code = a.patient_code
+      LEFT JOIN patients p ON p.uhid = a.uhid
       ORDER BY a.created_at DESC
       LIMIT " . $limit);
     $rows = $stmt->fetchAll();
@@ -337,7 +337,7 @@ if ($_SERVER["REQUEST_METHOD"] === "PUT") {
 
   try {
     $idCol = appointment_id_column($pdo);
-    $findAppointment = $pdo->prepare("SELECT {$idCol} AS id, patient_code FROM appointments WHERE {$idCol} = :id LIMIT 1");
+    $findAppointment = $pdo->prepare("SELECT {$idCol} AS id, uhid FROM appointments WHERE {$idCol} = :id LIMIT 1");
     $findAppointment->execute([":id" => $id]);
     $appointment = $findAppointment->fetch();
     if (!$appointment) {
@@ -346,10 +346,10 @@ if ($_SERVER["REQUEST_METHOD"] === "PUT") {
       exit;
     }
 
-    $patientCode = isset($appointment["patient_code"]) ? (string)$appointment["patient_code"] : "";
+    $patientCode = isset($appointment["uhid"]) ? (string)$appointment["uhid"] : "";
     if ($patientCode === "") {
       http_response_code(400);
-      echo json_encode(["message" => "Appointment patient_code is missing"]);
+      echo json_encode(["message" => "Appointment uhid is missing"]);
       exit;
     }
 
@@ -375,11 +375,11 @@ if ($_SERVER["REQUEST_METHOD"] === "PUT") {
         SET name = COALESCE(:name, name),
             location = COALESCE(:location, location),
             updated_at = CURRENT_TIMESTAMP
-        WHERE patient_code = :patient_code");
+        WHERE uhid = :uhid");
       $updatePatient->execute([
         ":name" => isset($body["patient_name"]) && trim((string)$body["patient_name"]) !== "" ? trim((string)$body["patient_name"]) : null,
         ":location" => isset($body["location"]) && trim((string)$body["location"]) !== "" ? trim((string)$body["location"]) : null,
-        ":patient_code" => $patientCode,
+        ":uhid" => $patientCode,
       ]);
 
       journal_activity(
@@ -412,7 +412,7 @@ if ($_SERVER["REQUEST_METHOD"] === "PUT") {
       ]
     );
 
-    echo json_encode(["ok" => true, "id" => $id, "patient_code" => $patientCode]);
+    echo json_encode(["ok" => true, "id" => $id, "uhid" => $patientCode]);
   } catch (Throwable $e) {
     http_response_code(500);
     echo json_encode(["message" => "Failed to update appointment", "error" => $e->getMessage()]);
@@ -430,7 +430,7 @@ if ($_SERVER["REQUEST_METHOD"] === "DELETE") {
 
   try {
     $idCol = appointment_id_column($pdo);
-    $findStmt = $pdo->prepare("SELECT {$idCol} AS id, patient_code FROM appointments WHERE {$idCol} = :id LIMIT 1");
+    $findStmt = $pdo->prepare("SELECT {$idCol} AS id, uhid FROM appointments WHERE {$idCol} = :id LIMIT 1");
     $findStmt->execute([":id" => $id]);
     $row = $findStmt->fetch(PDO::FETCH_ASSOC);
     if (!$row) {
@@ -439,7 +439,7 @@ if ($_SERVER["REQUEST_METHOD"] === "DELETE") {
       exit;
     }
 
-    $patientCode = isset($row["patient_code"]) ? (string)$row["patient_code"] : "";
+    $patientCode = isset($row["uhid"]) ? (string)$row["uhid"] : "";
     $deleteStmt = $pdo->prepare("DELETE FROM appointments WHERE {$idCol} = :id");
     $deleteStmt->execute([":id" => $id]);
 
@@ -503,7 +503,7 @@ try {
 
   $patient = false;
   $patientsHasId = column_exists($pdo, "patients", "id");
-  $patientSelect = $patientsHasId ? "id, patient_code" : "patient_code";
+  $patientSelect = $patientsHasId ? "id, uhid" : "uhid";
   if ($mobile !== null && $mobile !== "") {
     $findByMobile = $pdo->prepare("SELECT {$patientSelect} FROM patients WHERE mobile = :mobile ORDER BY created_at DESC LIMIT 1");
     $findByMobile->execute([":mobile" => $mobile]);
@@ -518,23 +518,23 @@ try {
     $patient = $findByNameLocation->fetch();
   }
 
-  if ($patient && !empty($patient["patient_code"])) {
-    $appointmentPatientCode = (string)$patient["patient_code"];
+  if ($patient && !empty($patient["uhid"])) {
+    $appointmentPatientCode = (string)$patient["uhid"];
   } else {
     $patientId = uuid_v4();
-    $newPatientCode = next_patient_code($pdo);
+    $newPatientCode = next_uhid($pdo);
     if ($patientsHasId) {
       $insertPatient = $pdo->prepare("INSERT INTO patients
-        (id, patient_code, name, age, gender, mobile, location, status, registered_date, initials)
-        VALUES (:id, :patient_code, :name, :age, :gender, :mobile, :location, :status, :registered_date, :initials)");
+        (id, uhid, name, age, gender, mobile, location, status, registered_date, initials)
+        VALUES (:id, :uhid, :name, :age, :gender, :mobile, :location, :status, :registered_date, :initials)");
     } else {
       $insertPatient = $pdo->prepare("INSERT INTO patients
-        (patient_code, name, age, gender, mobile, location, status, registered_date, initials)
-        VALUES (:patient_code, :name, :age, :gender, :mobile, :location, :status, :registered_date, :initials)");
+        (uhid, name, age, gender, mobile, location, status, registered_date, initials)
+        VALUES (:uhid, :name, :age, :gender, :mobile, :location, :status, :registered_date, :initials)");
     }
     try {
       $insertParams = [
-        ":patient_code" => $newPatientCode,
+        ":uhid" => $newPatientCode,
         ":name" => $patientName,
         ":age" => $patientAge,
         ":gender" => $patientGender,
@@ -560,11 +560,11 @@ try {
     } catch (Throwable $insertPatientError) {
       // If mobile already exists, reuse that patient instead of failing appointment creation.
       if ($mobile !== null && $mobile !== "") {
-        $retryByMobile = $pdo->prepare("SELECT patient_code FROM patients WHERE mobile = :mobile ORDER BY created_at DESC LIMIT 1");
+        $retryByMobile = $pdo->prepare("SELECT uhid FROM patients WHERE mobile = :mobile ORDER BY created_at DESC LIMIT 1");
         $retryByMobile->execute([":mobile" => $mobile]);
         $existingByMobile = $retryByMobile->fetch();
-        if ($existingByMobile && !empty($existingByMobile["patient_code"])) {
-          $appointmentPatientCode = (string)$existingByMobile["patient_code"];
+        if ($existingByMobile && !empty($existingByMobile["uhid"])) {
+          $appointmentPatientCode = (string)$existingByMobile["uhid"];
         } else {
           throw $insertPatientError;
         }
@@ -581,24 +581,24 @@ try {
         age = :age,
         gender = :gender,
         updated_at = CURRENT_TIMESTAMP
-    WHERE patient_code = :patient_code");
+    WHERE uhid = :uhid");
   $updatePatient->execute([
     ":name" => $patientName,
     ":location" => $location,
     ":age" => $patientAge,
     ":gender" => $patientGender,
-    ":patient_code" => $appointmentPatientCode,
+    ":uhid" => $appointmentPatientCode,
   ]);
 
   $idCol = appointment_id_column($pdo);
   $id = next_appointment_id($pdo);
   $sql = "INSERT INTO appointments
-  ({$idCol}, patient_code, doctor_name, appointment_date, appointment_time, appointment_type, status)
-  VALUES (:id,:patient_code,:doctor_name,:appointment_date,:appointment_time,:appointment_type,:status)";
+  ({$idCol}, uhid, doctor_name, appointment_date, appointment_time, appointment_type, status)
+  VALUES (:id,:uhid,:doctor_name,:appointment_date,:appointment_time,:appointment_type,:status)";
   $stmt = $pdo->prepare($sql);
   $stmt->execute([
     ":id" => $id,
-    ":patient_code" => $appointmentPatientCode,
+    ":uhid" => $appointmentPatientCode,
     ":doctor_name" => $body["doctor_name"],
     ":appointment_date" => $appointmentDate,
     ":appointment_time" => $body["appointment_time"],
@@ -633,7 +633,7 @@ try {
       "status" => $body["status"] ?? null,
     ]
   );
-  echo json_encode(["ok" => true, "id" => $id, "patient_code" => $appointmentPatientCode]);
+  echo json_encode(["ok" => true, "id" => $id, "uhid" => $appointmentPatientCode]);
 } catch (Throwable $e) {
   try {
     $pdo->exec("UNLOCK TABLES");

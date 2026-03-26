@@ -62,6 +62,32 @@ const formatDateDdMmYyyy = (value: string) => {
   if (!yyyy || !mm || !dd) return value || "—";
   return `${dd}-${mm}-${yyyy}`;
 };
+const formatDateYyyyMmDd = (value: string) => {
+  const normalized = toDateInputValue(value);
+  const [yyyy, mm, dd] = normalized.split("-");
+  if (!yyyy || !mm || !dd) return value || "—";
+  return `${yyyy}-${mm}-${dd}`;
+};
+const formatTimeAmPm = (value: string) => {
+  const text = String(value || "").trim().toUpperCase();
+  if (!text) return "—";
+  const m = text.match(/^(\d{1,2})(?::(\d{1,2}))?\s*(AM|PM)?$/);
+  if (!m) return value || "—";
+  let hour = Number(m[1] || 0);
+  let minute = Number(m[2] || 0);
+  if (!Number.isFinite(hour) || !Number.isFinite(minute)) return value || "—";
+  if (minute < 0 || minute > 59) minute = 0;
+  const meridian = m[3] || "";
+  if (meridian === "AM") {
+    if (hour === 12) hour = 0;
+  } else if (meridian === "PM") {
+    if (hour < 12) hour += 12;
+  }
+  if (hour < 0 || hour > 23) return value || "—";
+  const suffix = hour >= 12 ? "PM" : "AM";
+  const hour12 = hour % 12 || 12;
+  return `${String(hour12).padStart(2, "0")}:${String(minute).padStart(2, "0")} ${suffix}`;
+};
 const timeSortValue = (value: string) => {
   const text = String(value || "").trim().toUpperCase();
   const m = text.match(/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?$/);
@@ -78,24 +104,48 @@ const timeSortValue = (value: string) => {
   return hour * 60 + minute;
 };
 
+const toTimeInputValue = (value: string) => {
+  const text = String(value || "").trim().toUpperCase();
+  if (!text) return "";
+  const hhmm24 = text.match(/^([01]\d|2[0-3]):([0-5]\d)$/);
+  if (hhmm24) return `${hhmm24[1]}:${hhmm24[2]}`;
+  const m = text.match(/^(\d{1,2})(?::([0-5]\d))?\s*(AM|PM)?$/);
+  if (!m) return "";
+  let hour = Number(m[1] || 0);
+  const minute = Number(m[2] || 0);
+  const meridian = m[3] || "";
+  if (!Number.isFinite(hour) || !Number.isFinite(minute)) return "";
+  if (meridian === "AM") {
+    if (hour === 12) hour = 0;
+  } else if (meridian === "PM") {
+    if (hour < 12) hour += 12;
+  }
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return "";
+  return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+};
+
 interface PatientLite {
   patientId: string;
+  patientCode: string;
   name: string;
   location: string;
 }
 
 interface PatientApiRow {
   id: string;
+  uhid?: string;
   name: string;
   location: string;
 }
 
 interface DoctorApiRow {
+  id?: string | number;
   name: string;
 }
 
 interface AppointmentApiRow {
   id: string;
+  uhid?: string;
   patient_id?: string;
   patient_name: string;
   doctor_name: string;
@@ -110,12 +160,12 @@ interface AppointmentApiResponse {
 }
 
 interface OPDVisitLookup {
-  patient_code?: string;
+  uhid?: string;
   visit_date?: string;
 }
 
 interface IPDAdmissionLookup {
-  patient_code?: string;
+  uhid?: string;
   admission_date?: string;
 }
 
@@ -125,6 +175,7 @@ const toDateOnly = (value: string | undefined) => {
   const match = (value || "").match(/^(\d{4}-\d{2}-\d{2})/);
   return match?.[1] || "";
 };
+const normalizeCode = (value: string | undefined) => (value || "").trim().toUpperCase();
 
 const statusColor = (status: string) => {
   switch (status) {
@@ -172,7 +223,7 @@ const Appointments = () => {
       new Set(
         opdVisitsLookup
           .filter((row) => toDateOnly(row.visit_date) === todayIso)
-          .map((row) => (row.patient_code || "").trim())
+          .map((row) => normalizeCode(row.uhid))
           .filter(Boolean)
       ),
     [opdVisitsLookup, todayIso]
@@ -182,7 +233,7 @@ const Appointments = () => {
       new Set(
         ipdAdmissionsLookup
           .filter((row) => toDateOnly(row.admission_date) === todayIso)
-          .map((row) => (row.patient_code || "").trim())
+          .map((row) => normalizeCode(row.uhid))
           .filter(Boolean)
       ),
     [ipdAdmissionsLookup, todayIso]
@@ -205,11 +256,12 @@ const Appointments = () => {
     } else {
       const loadedPatients = (patientResult.value || [])
         .map((p) => ({
-          patientId: p.id,
+          patientId: (p.id || "").trim(),
+          patientCode: (p.uhid || p.id || "").trim(),
           name: (p.name || "").trim(),
           location: (p.location || "").trim(),
         }))
-        .filter((p) => p.patientId && p.name);
+        .filter((p) => p.patientCode && p.name);
       setPatients(
         loadedPatients
       );
@@ -223,7 +275,10 @@ const Appointments = () => {
         variant: "destructive",
       });
     } else {
-      setDoctorOptions(uniqueNonEmpty((doctorResult.value || []).map((d) => d.name || "")));
+      const sortedById = [...(doctorResult.value || [])].sort((a, b) =>
+        String(a?.id ?? "").localeCompare(String(b?.id ?? ""), undefined, { numeric: true, sensitivity: "base" })
+      );
+      setDoctorOptions(uniqueNonEmpty(sortedById.map((d) => d.name || "")));
     }
 
     if (opdResult.status === "fulfilled") {
@@ -260,7 +315,7 @@ const Appointments = () => {
       const linkedPatient = patientByName.get((a.patient_name || "").toLowerCase());
       return {
         id: a.id,
-        patient_id: a.patient_id || linkedPatient?.patientId || "",
+        patient_id: normalizeCode(a.uhid || a.patient_id || linkedPatient?.patientCode || linkedPatient?.patientId || ""),
         patient_name: a.patient_name || "",
         doctor_name: a.doctor_name || "",
         location: a.location || linkedPatient?.location || "",
@@ -294,15 +349,17 @@ const Appointments = () => {
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     if ((params.get("action") || "").toLowerCase() !== "new") return;
-    const patientCode = (params.get("patient_code") || "").trim();
+    const patientCode = (params.get("uhid") || "").trim();
     if (patientCode && !referencesLoaded) return;
     resetForm();
     if (patientCode) {
-      const selectedPatient = patients.find((p) => p.patientId.toLowerCase() === patientCode.toLowerCase());
+      const selectedPatient = patients.find(
+        (p) => p.patientCode.toLowerCase() === patientCode.toLowerCase() || p.patientId.toLowerCase() === patientCode.toLowerCase()
+      );
       if (selectedPatient) {
         setForm((f) => ({
           ...f,
-          patient_id: selectedPatient.patientId,
+          patient_id: selectedPatient.patientCode,
           patient_name: selectedPatient.name,
           location: selectedPatient.location || "",
         }));
@@ -335,10 +392,15 @@ const Appointments = () => {
 
   const patientOptions = useMemo(() => patients, [patients]);
   const getPatientCode = (appointment: Appointment) =>
-    (appointment.patient_id || patientByName.get((appointment.patient_name || "").toLowerCase())?.patientId || "").trim();
+    normalizeCode(
+      appointment.patient_id ||
+      patientByName.get((appointment.patient_name || "").toLowerCase())?.patientCode ||
+      patientByName.get((appointment.patient_name || "").toLowerCase())?.patientId ||
+      ""
+    );
 
   const validate = () => {
-    if (!form.patient_name.trim() || !form.doctor_name.trim() || !form.location || !form.date || !form.time || !form.type) {
+    if (!form.patient_name.trim() || !form.doctor_name.trim() || !form.date || !form.time || !form.type) {
       toast({ title: "Missing fields", description: "Please fill all required appointment details.", variant: "destructive" });
       return false;
     }
@@ -347,7 +409,7 @@ const Appointments = () => {
       toast({ title: "Invalid patient", description: "Patient name not found in Patients DB.", variant: "destructive" });
       return false;
     }
-    setForm((f) => ({ ...f, patient_id: selectedPatient.patientId, location: selectedPatient.location || f.location }));
+    setForm((f) => ({ ...f, patient_id: selectedPatient.patientCode, location: selectedPatient.location || "" }));
     const doctorValid = doctorOptions.some((d) => d.toLowerCase() === form.doctor_name.trim().toLowerCase());
     if (!doctorValid) {
       toast({ title: "Error", description: "Doctor's name is invalid. Please retry.", variant: "destructive" });
@@ -371,14 +433,27 @@ const Appointments = () => {
 
   const handleAddAppointment = async () => {
     if (!validate()) return;
-    setSubmitting(true);
     const selectedPatient = patientByName.get(form.patient_name.trim().toLowerCase());
+    const selectedPatientCode = normalizeCode(selectedPatient?.patientCode || selectedPatient?.patientId || "");
+    const hasTodayDuplicate = appointments.some((a) => {
+      const rowPatientCode = normalizeCode(getPatientCode(a));
+      const rowDate = toDateInputValue(a.appointment_date || "");
+      return rowPatientCode && rowPatientCode === selectedPatientCode && rowDate === todayISO();
+    });
+    if (hasTodayDuplicate) {
+      window.alert("Duplicate appointment for this patient.");
+      setOpen(false);
+      resetForm();
+      return;
+    }
+
+    setSubmitting(true);
     try {
       await apiPost("/appointments", {
-        patient_id: selectedPatient?.patientId || null,
+        patient_id: selectedPatient?.patientCode || selectedPatient?.patientId || null,
         patient_name: form.patient_name.trim(),
         doctor_name: form.doctor_name.trim(),
-        location: form.location,
+        location: selectedPatient?.location || "",
         appointment_date: form.date,
         appointment_time: form.time.trim().toUpperCase(),
         appointment_type: form.type,
@@ -415,11 +490,12 @@ const Appointments = () => {
   const handleEditAppointment = async () => {
     if (!editingId || !validate()) return;
     setSubmitting(true);
+    const selectedPatient = patientByName.get(form.patient_name.trim().toLowerCase());
     try {
       await apiPut(`/appointments/${editingId}`, {
         patient_name: form.patient_name.trim(),
         doctor_name: form.doctor_name.trim(),
-        location: form.location,
+        location: selectedPatient?.location || "",
         appointment_date: form.date,
         appointment_time: form.time.trim().toUpperCase(),
         appointment_type: form.type,
@@ -439,6 +515,10 @@ const Appointments = () => {
   };
 
   const handleDelete = async (id: string) => {
+    const target = appointments.find((a) => String(a.id) === String(id));
+    const patientLabel = target?.patient_name?.trim() || "this appointment";
+    const confirmed = window.confirm(`Delete appointment for ${patientLabel}?`);
+    if (!confirmed) return;
     try {
       await apiDelete(`/appointments/${id}`);
     } catch (error: any) {
@@ -494,9 +574,9 @@ const Appointments = () => {
                 setForm={setForm}
                 patientOptions={patientOptions}
                 doctorOptions={doctorOptions}
-                locationOptions={locationOptions}
                 includeWebAppointment={false}
-                defaultTimeOnFocus="10AM"
+                patientNameDisabled={false}
+                defaultTimeOnFocus="10:00"
                 onStatusTabPress={() => {
                   addSaveButtonRef.current?.focus();
                 }}
@@ -520,7 +600,6 @@ const Appointments = () => {
               setForm={setForm}
               patientOptions={patientOptions}
               doctorOptions={doctorOptions}
-              locationOptions={locationOptions}
               includeWebAppointment={true}
               patientNameDisabled={true}
               defaultTimeOnFocus={undefined}
@@ -557,17 +636,16 @@ const Appointments = () => {
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[900px] text-sm">
                   <thead>
-                    <tr className="border-b bg-muted/40 text-left">
+                    <tr className="border-b bg-green-100/70 text-left">
                       <th className="px-4 py-3 font-medium">Appointment ID</th>
-                      <th className="px-4 py-3 font-medium">Patient Code</th>
+                      <th className="px-4 py-3 font-medium">UHID</th>
                       <th className="px-4 py-3 font-medium">Patient Name</th>
                       <th className="px-4 py-3 font-medium">Doctor Name</th>
                       <th className="px-4 py-3 font-medium">Appointment Type</th>
                       <th className="px-4 py-3 font-medium">Date</th>
                       <th className="px-4 py-3 font-medium">Time</th>
-                      <th className="px-4 py-3 font-medium">Location</th>
                       <th className="px-4 py-3 font-medium">Status</th>
-                      <th className="px-4 py-3 font-medium text-right">Actions</th>
+                      <th className="px-4 py-3 font-medium">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="[&>tr:nth-child(odd)]:bg-sky-50 [&>tr:nth-child(even)]:bg-slate-100">
@@ -585,23 +663,22 @@ const Appointments = () => {
                         <td className="px-4 py-3">
                           <Badge variant="secondary" className="text-xs">{apt.appointment_type}</Badge>
                         </td>
-                        <td className="px-4 py-3">{formatDateDdMmYyyy(apt.appointment_date)}</td>
-                        <td className="px-4 py-3">{apt.appointment_time}</td>
-                        <td className="px-4 py-3">{apt.location || "—"}</td>
+                        <td className="px-4 py-3">{formatDateYyyyMmDd(apt.appointment_date)}</td>
+                        <td className="px-4 py-3">{formatTimeAmPm(apt.appointment_time)}</td>
                         <td className="px-4 py-3">
                           <Badge variant="outline" className={`text-xs ${statusColor(apt.status)}`}>{apt.status}</Badge>
                         </td>
                         <td className="px-4 py-3">
-                          <div className="flex items-center justify-end gap-1">
+                          <div className="flex items-center justify-start gap-1">
                             <Button
                               variant="ghost"
                               size="icon"
                               className="h-7 w-7"
-                              title={!hasPatientCode ? "Patient code missing" : hasOpdToday ? "OPD visit already exists for today" : "Add OPD Visit"}
+                              title={!hasPatientCode ? "UHID missing" : hasOpdToday ? "OPD visit already exists for today" : "Add OPD Visit"}
                               disabled={!hasPatientCode || hasOpdToday}
                               onClick={() =>
                                 navigate(
-                                  `/opd?action=new&patient_code=${encodeURIComponent(patientCode)}&doctor_name=${encodeURIComponent(
+                                  `/opd?action=new&uhid=${encodeURIComponent(patientCode)}&doctor_name=${encodeURIComponent(
                                     apt.doctor_name || ""
                                   )}`
                                 )
@@ -613,11 +690,11 @@ const Appointments = () => {
                               variant="ghost"
                               size="icon"
                               className="h-7 w-7"
-                              title={!hasPatientCode ? "Patient code missing" : hasIpdToday ? "IPD admission already exists for today" : "Admit IPD Patient"}
+                              title={!hasPatientCode ? "UHID missing" : hasIpdToday ? "IPD admission already exists for today" : "Admit IPD Patient"}
                               disabled={!hasPatientCode || hasIpdToday}
                               onClick={() =>
                                 navigate(
-                                  `/ipd?action=new&patient_code=${encodeURIComponent(patientCode)}&doctor_name=${encodeURIComponent(
+                                  `/ipd?action=new&uhid=${encodeURIComponent(patientCode)}&doctor_name=${encodeURIComponent(
                                     apt.doctor_name || ""
                                   )}`
                                 )
@@ -652,7 +729,6 @@ const AppointmentForm = ({
   setForm,
   patientOptions,
   doctorOptions,
-  locationOptions,
   includeWebAppointment,
   patientNameDisabled = false,
   defaultTimeOnFocus,
@@ -670,7 +746,6 @@ const AppointmentForm = ({
   };
   patientOptions: PatientLite[];
   doctorOptions: string[];
-  locationOptions: string[];
   includeWebAppointment: boolean;
   patientNameDisabled?: boolean;
   defaultTimeOnFocus?: string;
@@ -702,7 +777,7 @@ const AppointmentForm = ({
           setForm((f) => ({
             ...f,
             patient_name: typedName,
-            patient_id: selected?.patientId || "",
+            patient_id: selected?.patientCode || "",
             location: selected?.location || f.location,
           }));
         }}
@@ -729,20 +804,6 @@ const AppointmentForm = ({
       </datalist>
     </div>
     <div className="space-y-1.5">
-      <Label>Location</Label>
-      <Input
-        list="location-options"
-        value={form.location}
-        onChange={(e) => setForm((f) => ({ ...f, location: e.target.value }))}
-        placeholder="Type location"
-      />
-      <datalist id="location-options">
-        {locationOptions.map((loc) => (
-          <option key={loc} value={loc} />
-        ))}
-      </datalist>
-    </div>
-    <div className="space-y-1.5">
       <Label>Appointment Type</Label>
       <Select value={form.type} onValueChange={(value) => setForm((f) => ({ ...f, type: value }))}>
         <SelectTrigger><SelectValue placeholder="Select type" /></SelectTrigger>
@@ -760,14 +821,14 @@ const AppointmentForm = ({
     <div className="space-y-1.5">
       <Label>Time</Label>
       <Input
-        value={form.time}
+        type="time"
+        value={toTimeInputValue(form.time)}
         onFocus={() => {
           if (defaultTimeOnFocus) {
-            setForm((f) => ({ ...f, time: defaultTimeOnFocus }));
+            setForm((f) => ({ ...f, time: toTimeInputValue(f.time) || defaultTimeOnFocus }));
           }
         }}
         onChange={(e) => setForm((f) => ({ ...f, time: e.target.value }))}
-        placeholder="e.g. 09:30 AM"
       />
     </div>
     <div className="space-y-1.5 sm:col-span-2">

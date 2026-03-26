@@ -8,7 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter, DialogClose } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Search, Plus, Stethoscope, Clock3, UserRound, Pencil, Receipt, Trash2 } from "lucide-react";
+import { Search, Plus, Stethoscope, Clock3, UserRound, Pencil, IndianRupee, Trash2 } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -26,7 +26,7 @@ interface PatientLite {
 
 interface PatientApiRow {
   id: string;
-  patient_code?: string;
+  uhid?: string;
   name: string;
   age: number;
   gender: string;
@@ -34,12 +34,17 @@ interface PatientApiRow {
   location?: string;
 }
 interface DoctorApiRow {
+  id?: string | number;
+  name: string;
+}
+interface DoctorLite {
+  id: string;
   name: string;
 }
 
 interface OPDVisit {
   id: string;
-  patient_code: string;
+  uhid: string;
   patient_id: string;
   patient_name: string;
   age: number;
@@ -56,7 +61,7 @@ interface OPDVisit {
 const todayIso = () => todayISOInIST();
 
 const emptyForm = {
-  patient_code: "",
+  uhid: "",
   patient_id: "",
   patient_name: "",
   age: "",
@@ -75,13 +80,29 @@ const normalizeDate = (value?: string) => {
   return match ? match[0] : todayIso();
 };
 
-const currentTimeCompact = () => {
+const currentTimeInput = () => {
   const now = nowInIST();
-  const hours24 = now.getHours();
+  const hours24 = String(now.getHours()).padStart(2, "0");
   const minutes = String(now.getMinutes()).padStart(2, "0");
-  const suffix = hours24 >= 12 ? "PM" : "AM";
-  const hours12 = hours24 % 12 || 12;
-  return `${hours12}:${minutes}${suffix}`;
+  return `${hours24}:${minutes}`;
+};
+
+const normalizeTimeInput = (value?: string) => {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  const hhmm = raw.match(/^([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/);
+  if (hhmm) return `${hhmm[1]}:${hhmm[2]}`;
+  const compact12 = raw.match(/^(\d{1,2}):([0-5]\d)\s*([AP]M)$/i);
+  if (compact12) {
+    let hour = Number(compact12[1]);
+    const minute = compact12[2];
+    const suffix = compact12[3].toUpperCase();
+    if (hour < 1 || hour > 12) return "";
+    if (suffix === "AM" && hour === 12) hour = 0;
+    if (suffix === "PM" && hour !== 12) hour += 12;
+    return `${String(hour).padStart(2, "0")}:${minute}`;
+  }
+  return "";
 };
 
 const nextTokenFromVisits = (visits: OPDVisit[], visitDate: string) => {
@@ -118,6 +139,7 @@ const OPD = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const [patients, setPatients] = useState<PatientLite[]>([]);
+  const [doctors, setDoctors] = useState<DoctorLite[]>([]);
   const [doctorOptions, setDoctorOptions] = useState<string[]>([]);
   const [visits, setVisits] = useState<OPDVisit[]>([]);
   const [loadingVisits, setLoadingVisits] = useState(true);
@@ -125,6 +147,7 @@ const OPD = () => {
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [prefilledPatientLocked, setPrefilledPatientLocked] = useState(false);
   const [patientLookup, setPatientLookup] = useState("");
   const [form, setForm] = useState(emptyForm);
   const submitButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -138,7 +161,7 @@ const OPD = () => {
   const filtered = visits.filter((v) => {
     const q = search.toLowerCase();
     return (
-      v.patient_code.toLowerCase().includes(q) ||
+      v.uhid.toLowerCase().includes(q) ||
       v.patient_name.toLowerCase().includes(q) ||
       v.doctor_name.toLowerCase().includes(q) ||
       v.location.toLowerCase().includes(q) ||
@@ -152,7 +175,7 @@ const OPD = () => {
     setPatients(
       (rows || []).map((p) => ({
         patientId: p.id,
-        patientCode: p.patient_code || "",
+        patientCode: p.uhid || "",
         name: p.name || "",
         age: Number(p.age || 0),
         gender: p.gender || "Male",
@@ -170,7 +193,7 @@ const OPD = () => {
         (rows || []).map((v) => ({
           ...v,
           visit_date: normalizeDate(v.visit_date),
-          patient_code: v.patient_code || "",
+          uhid: v.uhid || "",
           patient_id: v.patient_id || "",
           token_no: v.token_no || "",
           payment_status: (v as any).payment_status || "Unpaid",
@@ -185,9 +208,30 @@ const OPD = () => {
 
   const loadDoctors = async () => {
     const rows = await apiGet<DoctorApiRow[]>("/doctors");
-    setDoctorOptions(
-      [...new Set((rows || []).map((d) => (d?.name || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b))
+    const sortedById = [...(rows || [])].sort((a, b) =>
+      String(a?.id ?? "").localeCompare(String(b?.id ?? ""), undefined, { numeric: true, sensitivity: "base" })
     );
+    const doctorList: DoctorLite[] = [];
+    const seenDoctorId = new Set<string>();
+    const seen = new Set<string>();
+    const names: string[] = [];
+    for (const row of sortedById) {
+      const id = String(row?.id ?? "").trim();
+      const name = (row?.name || "").trim();
+      if (!name) continue;
+      if (id && !seenDoctorId.has(id)) {
+        doctorList.push({ id, name });
+        seenDoctorId.add(id);
+      } else if (!id) {
+        doctorList.push({ id: name, name });
+      }
+      const key = name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      names.push(name);
+    }
+    setDoctors(doctorList);
+    setDoctorOptions(names);
   };
 
   useEffect(() => {
@@ -206,6 +250,7 @@ const OPD = () => {
   const closeDialog = () => {
     setOpen(false);
     setEditingId(null);
+    setPrefilledPatientLocked(false);
     setPatientLookup("");
     setForm(emptyForm);
   };
@@ -225,6 +270,7 @@ const OPD = () => {
     const visitDate = todayIso();
     const token = await fetchNextToken(visitDate);
     setEditingId(null);
+    setPrefilledPatientLocked(false);
     setPatientLookup("");
     setForm({ ...emptyForm, visit_date: visitDate, token_no: token });
     setOpen(true);
@@ -234,10 +280,11 @@ const OPD = () => {
     const visitDate = todayIso();
     const token = await fetchNextToken(visitDate);
     setEditingId(null);
+    setPrefilledPatientLocked(true);
     setPatientLookup(getPatientOptionLabel(patient));
     setForm({
       ...emptyForm,
-      patient_code: patient.patientCode,
+      uhid: patient.patientCode,
       patient_id: patient.patientId,
       patient_name: patient.name,
       age: String(patient.age || ""),
@@ -270,7 +317,7 @@ const OPD = () => {
     if (!p) return;
     setForm((f) => ({
       ...f,
-      patient_code: p.patientCode,
+      uhid: p.patientCode,
       patient_id: p.patientId,
       patient_name: p.name,
       age: String(p.age),
@@ -280,19 +327,30 @@ const OPD = () => {
   };
 
   const handleSubmit = async () => {
-    if (!form.patient_code || !form.patient_name || !form.doctor_name || !form.visit_time) {
-      toast({ title: "Missing fields", description: "Patient Code, patient name, doctor and time are required.", variant: "destructive" });
+    if (!form.uhid || !form.patient_name || !form.doctor_name || !form.visit_time) {
+      toast({ title: "Missing fields", description: "UHID, patient name, doctor and time are required.", variant: "destructive" });
       return;
     }
-    if (!patientOptions.some((p) => p.patientCode === form.patient_code)) {
-      toast({ title: "Invalid Patient Code", description: "Patient Code not found in Patients table.", variant: "destructive" });
+    if (!patientOptions.some((p) => p.patientCode === form.uhid)) {
+      toast({ title: "Invalid UHID", description: "UHID not found in Patients table.", variant: "destructive" });
       return;
+    }
+    if (!editingId) {
+      const hasTodayDuplicate = visits.some((v) => {
+        const existingUhid = String(v.uhid || "").trim();
+        return existingUhid === form.uhid.trim() && normalizeDate(v.visit_date) === todayIso();
+      });
+      if (hasTodayDuplicate) {
+        window.alert("Duplicate OPD visit for this patient.");
+        closeDialog();
+        return;
+      }
     }
 
     const effectiveToken = form.token_no.trim() || (await fetchNextToken(form.visit_date || todayIso()));
 
     const payload = {
-      patient_code: form.patient_code,
+      uhid: form.uhid,
       patient_id: form.patient_id,
       patient_name: form.patient_name.trim(),
       age: Number.parseInt(form.age, 10),
@@ -300,7 +358,7 @@ const OPD = () => {
       doctor_name: form.doctor_name.trim(),
       location: form.location,
       visit_date: form.visit_date,
-      visit_time: form.visit_time.trim().toUpperCase(),
+      visit_time: normalizeTimeInput(form.visit_time) || form.visit_time.trim(),
       token_no: effectiveToken,
       status: form.status,
     };
@@ -324,20 +382,21 @@ const OPD = () => {
 
   const openEdit = (v: OPDVisit) => {
     setEditingId(v.id);
+    setPrefilledPatientLocked(false);
     const matched = patients.find((p) => {
       const code = (p.patientCode || "").trim().toLowerCase();
       const pid = (p.patientId || "").trim().toLowerCase();
       const name = (p.name || "").trim().toLowerCase();
-      const visitCode = (v.patient_code || "").trim().toLowerCase();
+      const visitCode = (v.uhid || "").trim().toLowerCase();
       const visitId = (v.patient_id || "").trim().toLowerCase();
       const visitName = (v.patient_name || "").trim().toLowerCase();
       return (code && code === visitCode) || (pid && pid === visitId) || (name && name === visitName);
     });
     const safeGender = matched?.gender || v.gender || "Male";
     const safeAge = matched ? String(matched.age || "") : (Number.isFinite(v.age) && v.age > 0 ? String(v.age) : "");
-    setPatientLookup(matched ? getPatientOptionLabel(matched) : `${v.patient_name} - ${v.patient_code}`);
+    setPatientLookup(matched ? getPatientOptionLabel(matched) : `${v.patient_name} - ${v.uhid}`);
     setForm({
-      patient_code: v.patient_code,
+      uhid: v.uhid,
       patient_id: v.patient_id,
       patient_name: v.patient_name,
       age: safeAge,
@@ -345,7 +404,7 @@ const OPD = () => {
       doctor_name: v.doctor_name,
       location: v.location,
       visit_date: normalizeDate(v.visit_date),
-      visit_time: v.visit_time,
+      visit_time: normalizeTimeInput(v.visit_time),
       token_no: v.token_no,
       status: v.status,
     });
@@ -357,7 +416,7 @@ const OPD = () => {
     if (!patientOptions.length) return;
     const params = new URLSearchParams(location.search);
     const action = (params.get("action") || "").trim().toLowerCase();
-    const patientCode = (params.get("patient_code") || "").trim().toLowerCase();
+    const patientCode = (params.get("uhid") || "").trim().toLowerCase();
     const doctorName = (params.get("doctor_name") || "").trim();
     if (action !== "new" || !patientCode) return;
 
@@ -368,7 +427,7 @@ const OPD = () => {
   }, [location.search, patientOptions]);
 
   const handleDelete = async (visit: OPDVisit) => {
-    const ok = window.confirm(`Delete OPD visit for ${visit.patient_name} (${visit.patient_code})?`);
+    const ok = window.confirm(`Delete OPD visit for ${visit.patient_name} (${visit.uhid})?`);
     if (!ok) return;
     try {
       await apiDelete(`/opd-visits/${visit.id}`);
@@ -379,22 +438,55 @@ const OPD = () => {
     }
   };
 
-  const waitingCount = visits.filter((v) => v.status === "Waiting").length;
-  const inConsultationCount = visits.filter((v) => v.status === "In Consultation").length;
-  const completedCount = visits.filter((v) => v.status === "Completed").length;
+  const doctorWiseStats = useMemo(() => {
+    const sourceDoctors = doctors.length
+      ? doctors
+      : doctorOptions.map((name) => ({ id: name, name }));
+    return sourceDoctors.map((doc) => {
+      const doctorVisits = visits.filter(
+        (v) => (v.doctor_name || "").trim().toLowerCase() === (doc.name || "").trim().toLowerCase()
+      );
+      return {
+        id: doc.id || doc.name,
+        name: doc.name,
+        waiting: doctorVisits.filter((v) => v.status === "Waiting").length,
+        inConsultation: doctorVisits.filter((v) => v.status === "In Consultation").length,
+        completed: doctorVisits.filter((v) => v.status === "Completed").length,
+      };
+    });
+  }, [doctors, doctorOptions, visits]);
 
   return (
     <DashboardLayout title="OPD" subtitle="Outpatient Department">
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
-        <Card><CardContent className="flex items-center gap-3 p-4"><Clock3 className="h-5 w-5 text-yellow-600" /><div><p className="text-sm text-muted-foreground">Waiting</p><p className="text-2xl font-bold">{waitingCount}</p></div></CardContent></Card>
-        <Card><CardContent className="flex items-center gap-3 p-4"><Stethoscope className="h-5 w-5 text-blue-600" /><div><p className="text-sm text-muted-foreground">In Consultation</p><p className="text-2xl font-bold">{inConsultationCount}</p></div></CardContent></Card>
-        <Card><CardContent className="flex items-center gap-3 p-4"><UserRound className="h-5 w-5 text-green-600" /><div><p className="text-sm text-muted-foreground">Completed</p><p className="text-2xl font-bold">{completedCount}</p></div></CardContent></Card>
+      <div className="mb-6">
+        <div
+          className="grid gap-4"
+          style={{ gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))" }}
+        >
+          {doctorWiseStats.map((doctor) => (
+            <Card key={doctor.id}>
+              <CardContent className="p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-semibold text-base">{doctor.name}</div>
+                  <div className="text-sm text-muted-foreground">
+                    Total - {doctor.waiting + doctor.inConsultation + doctor.completed}
+                  </div>
+                </div>
+                <div className="space-y-1 text-sm">
+                  <div className="flex items-center justify-between gap-3"><span>Waiting</span><span className="font-medium">{doctor.waiting}</span></div>
+                  <div className="flex items-center justify-between gap-3"><span>In Consultation</span><span className="font-medium">{doctor.inConsultation}</span></div>
+                  <div className="flex items-center justify-between gap-3"><span>Completed</span><span className="font-medium">{doctor.completed}</span></div>
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
       </div>
 
       <div className="flex flex-col sm:flex-row gap-3 mb-4 items-start sm:items-center justify-between">
         <div className="relative w-full sm:w-72">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input placeholder="Search Patient Code, token, doctor..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" />
+          <Input placeholder="Search UHID, token, doctor..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" />
         </div>
         <Dialog open={open} onOpenChange={(v) => (v ? setOpen(true) : closeDialog())}>
           <DialogTrigger asChild>
@@ -404,13 +496,13 @@ const OPD = () => {
             <DialogHeader><DialogTitle>{editingId ? "Edit OPD Visit" : "New OPD Visit"}</DialogTitle></DialogHeader>
             <div className="grid grid-cols-2 gap-3">
               <div className="col-span-2">
-                <Label>Patient (Name - Code) *</Label>
+                <Label>Patient (UHID) *</Label>
                 <Input
                   list="opd-patient-options"
-                  disabled={Boolean(editingId)}
+                  disabled={Boolean(editingId) || prefilledPatientLocked}
                   value={patientLookup}
                   onChange={(e) => onPatientLookupChange(e.target.value)}
-                  placeholder="Type patient name or patient code"
+                  placeholder="Type patient name or UHID"
                 />
                 <datalist id="opd-patient-options">
                   {patientOptions.map((p) => (
@@ -419,7 +511,6 @@ const OPD = () => {
                 </datalist>
               </div>
               <div><Label>Token No</Label><Input value={form.token_no} onChange={(e) => setForm({ ...form, token_no: e.target.value })} placeholder="Auto if empty" /></div>
-              <div className="col-span-2"><Label>Patient Name *</Label><Input value={form.patient_name} onChange={(e) => setForm({ ...form, patient_name: e.target.value })} /></div>
               <div className="col-span-2">
                 <Label>Doctor Name *</Label>
                 <Input
@@ -434,19 +525,18 @@ const OPD = () => {
                   ))}
                 </datalist>
               </div>
-              <div><Label>Location</Label><Input value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} /></div>
               <div><Label>Visit Date</Label><Input type="date" value={form.visit_date} onChange={(e) => setForm({ ...form, visit_date: e.target.value })} /></div>
               <div>
                 <Label>Visit Time *</Label>
                 <Input
+                  type="time"
                   value={form.visit_time}
                   onFocus={() => {
-                    if (!form.visit_time.trim()) {
-                      setForm((f) => ({ ...f, visit_time: currentTimeCompact() }));
+                    if (!normalizeTimeInput(form.visit_time)) {
+                      setForm((f) => ({ ...f, visit_time: currentTimeInput() }));
                     }
                   }}
                   onChange={(e) => setForm({ ...form, visit_time: e.target.value })}
-                  placeholder="e.g. 10:30AM"
                 />
               </div>
               <div>
@@ -489,41 +579,38 @@ const OPD = () => {
               <TableHeader>
                 <TableRow>
                   <TableHead>OPD ID</TableHead>
-                  <TableHead>Patient Code</TableHead>
+                  <TableHead>UHID</TableHead>
                   <TableHead>Token</TableHead>
                   <TableHead>Patient</TableHead>
                   <TableHead>Doctor</TableHead>
                   <TableHead>Location</TableHead>
                   <TableHead>Date/Time</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead className="w-28"></TableHead>
+                  <TableHead>OPD Status</TableHead>
+                  <TableHead>Payment Status</TableHead>
+                  <TableHead className="w-28">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {filtered.map((v) => (
                   <TableRow key={v.id}>
                     <TableCell>{v.id}</TableCell>
-                    <TableCell>{v.patient_code}</TableCell>
+                    <TableCell>{v.uhid}</TableCell>
                     <TableCell>{v.token_no}</TableCell>
                     <TableCell>{v.patient_name}</TableCell>
                     <TableCell>{v.doctor_name}</TableCell>
                     <TableCell>{v.location}</TableCell>
                     <TableCell>{v.visit_date} · {v.visit_time}</TableCell>
-                    <TableCell>
-                      <div className="flex items-center gap-2">
-                        <Badge className={statusColor(v.status)}>{v.status}</Badge>
-                        <Badge className={paymentStatusColor(v.payment_status)}>{v.payment_status || "Unpaid"}</Badge>
-                      </div>
-                    </TableCell>
+                    <TableCell><Badge className={statusColor(v.status)}>{v.status}</Badge></TableCell>
+                    <TableCell><Badge className={paymentStatusColor(v.payment_status)}>{v.payment_status || "Unpaid"}</Badge></TableCell>
                     <TableCell>
                       <div className="flex items-center gap-1">
                         <Button
                           variant="ghost"
                           size="icon"
                           title="Billing"
-                          onClick={() => navigate(`/billing?patient_code=${encodeURIComponent(v.patient_code)}`)}
+                          onClick={() => navigate(`/billing?uhid=${encodeURIComponent(v.uhid)}`)}
                         >
-                          <Receipt className="h-4 w-4" />
+                          <IndianRupee className="h-4 w-4" />
                         </Button>
                         <Button variant="ghost" size="icon" onClick={() => openEdit(v)} title="Edit">
                           <Pencil className="h-4 w-4" />

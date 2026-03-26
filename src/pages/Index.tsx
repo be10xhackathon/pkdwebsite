@@ -41,18 +41,18 @@ interface Appointment {
 
 interface PatientCountRow {
   id: string;
-  patient_code?: string;
+  uhid?: string;
 }
 
 interface OPDCountRow {
   id: string;
-  patient_code?: string;
+  uhid?: string;
   patient_id?: string;
 }
 
 interface IPDCountRow {
   id: string;
-  patient_code?: string;
+  uhid?: string;
   patient_id?: string;
 }
 
@@ -153,7 +153,7 @@ const Index = () => {
 
         const normalizedPatients = (Array.isArray(patientApiRows) ? patientApiRows : []).map((row: any) => ({
           id: String(row.id ?? ""),
-          patientCode: String(row.patient_code ?? row.patientCode ?? ""),
+          patientCode: String(row.uhid ?? row.patientCode ?? ""),
           name: String(row.name ?? ""),
           age: Number(row.age ?? 0),
           gender: String(row.gender ?? ""),
@@ -203,7 +203,7 @@ const Index = () => {
 
   const opdTodayRows = opdRows.filter((row: any) => toDateOnly(row.visit_date) === today);
   const opdPatientsTodayCount = new Set(
-    opdTodayRows.map((row) => (row.patient_code || row.patient_id || "").trim()).filter(Boolean)
+    opdTodayRows.map((row) => (row.uhid || row.patient_id || "").trim()).filter(Boolean)
   ).size;
   const opdWaitingCount = opdTodayRows.filter((row: any) => row.status === "Waiting").length;
   const opdConsultationCount = opdTodayRows.filter((row: any) => row.status === "In Consultation").length;
@@ -211,7 +211,7 @@ const Index = () => {
 
   const ipdTodayRows = ipdRows.filter((row: any) => toDateOnly(row.admission_date) === today);
   const ipdPatientsTodayCount = new Set(
-    ipdTodayRows.map((row) => (row.patient_code || row.patient_id || "").trim()).filter(Boolean)
+    ipdTodayRows.map((row) => (row.uhid || row.patient_id || "").trim()).filter(Boolean)
   ).size;
   const ipdAdmittedCount = ipdTodayRows.filter((row: any) => row.status === "Admitted").length;
   const ipdCriticalCount = ipdTodayRows.filter((row: any) => row.status === "Critical").length;

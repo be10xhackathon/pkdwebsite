@@ -18,7 +18,7 @@ function ensure_documents_schema(PDO $pdo): void {
   $pdo->exec(
     "CREATE TABLE IF NOT EXISTS ehr_documents (
       document_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-      patient_code VARCHAR(64) NOT NULL,
+      uhid VARCHAR(64) NOT NULL,
       encounter_id BIGINT UNSIGNED NULL,
       title VARCHAR(191) NOT NULL,
       doc_type VARCHAR(60) NOT NULL DEFAULT 'General',
@@ -28,7 +28,7 @@ function ensure_documents_schema(PDO $pdo): void {
       uploaded_by VARCHAR(120) NULL,
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (document_id),
-      KEY idx_ehr_documents_patient_code (patient_code),
+      KEY idx_ehr_documents_uhid (uhid),
       KEY idx_ehr_documents_encounter_id (encounter_id),
       KEY idx_ehr_documents_uploaded_at (uploaded_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
@@ -37,8 +37,8 @@ function ensure_documents_schema(PDO $pdo): void {
 
 function patient_exists(PDO $pdo, string $patientCode): bool {
   if (!table_exists($pdo, "patients")) return false;
-  $stmt = $pdo->prepare("SELECT COUNT(*) AS c FROM patients WHERE patient_code = :patient_code");
-  $stmt->execute([":patient_code" => $patientCode]);
+  $stmt = $pdo->prepare("SELECT COUNT(*) AS c FROM patients WHERE uhid = :uhid");
+  $stmt->execute([":uhid" => $patientCode]);
   $row = $stmt->fetch(PDO::FETCH_ASSOC);
   return ((int)($row["c"] ?? 0)) > 0;
 }
@@ -60,15 +60,15 @@ try {
   fail(500, "Failed to initialize documents schema");
 }
 
-$patientCode = strtoupper(trim((string)($_POST["patient_code"] ?? "")));
+$patientCode = strtoupper(trim((string)($_POST["uhid"] ?? "")));
 $encounterIdRaw = trim((string)($_POST["encounter_id"] ?? ""));
 $encounterId = $encounterIdRaw !== "" ? (int)$encounterIdRaw : null;
 $title = trim((string)($_POST["title"] ?? ""));
 $docType = trim((string)($_POST["doc_type"] ?? ""));
 $uploadedBy = trim((string)($_POST["performed_by"] ?? "admin"));
 
-if ($patientCode === "") fail(400, "Missing patient_code");
-if (!patient_exists($pdo, $patientCode)) fail(400, "Patient code not found in Patients table.");
+if ($patientCode === "") fail(400, "Missing uhid");
+if (!patient_exists($pdo, $patientCode)) fail(400, "UHID not found in Patients table.");
 if (!isset($_FILES["file"])) fail(400, "Missing file");
 
 $file = $_FILES["file"];
@@ -117,12 +117,12 @@ if ($docType === "") $docType = "General";
 try {
   $stmt = $pdo->prepare(
     "INSERT INTO ehr_documents
-      (patient_code, encounter_id, title, doc_type, file_name, file_url, uploaded_at, uploaded_by)
+      (uhid, encounter_id, title, doc_type, file_name, file_url, uploaded_at, uploaded_by)
      VALUES
-      (:patient_code, :encounter_id, :title, :doc_type, :file_name, :file_url, :uploaded_at, :uploaded_by)"
+      (:uhid, :encounter_id, :title, :doc_type, :file_name, :file_url, :uploaded_at, :uploaded_by)"
   );
   $stmt->execute([
-    ":patient_code" => $patientCode,
+    ":uhid" => $patientCode,
     ":encounter_id" => $encounterId,
     ":title" => $title,
     ":doc_type" => $docType,

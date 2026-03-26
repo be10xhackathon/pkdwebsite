@@ -16,7 +16,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { Trash2 } from "lucide-react";
 
 type PatientLite = {
-  patient_code: string;
+  uhid: string;
   name: string;
   age?: number;
   gender?: string;
@@ -164,10 +164,10 @@ const EhrEmr = () => {
       const candidate = dashParts[dashParts.length - 1].trim();
       if (candidate) return candidate;
     }
-    const byCode = patients.find((p) => p.patient_code.toUpperCase() === trimmed.toUpperCase());
-    if (byCode) return byCode.patient_code;
+    const byCode = patients.find((p) => p.uhid.toUpperCase() === trimmed.toUpperCase());
+    if (byCode) return byCode.uhid;
     const byName = patients.find((p) => p.name.toUpperCase() === trimmed.toUpperCase());
-    if (byName) return byName.patient_code;
+    if (byName) return byName.uhid;
     return trimmed;
   };
 
@@ -188,7 +188,7 @@ const EhrEmr = () => {
     }
     setLoading(true);
     try {
-      const data = await apiGet<EHRChart>(`/ehr?patient_code=${encodeURIComponent(patientCode)}`);
+      const data = await apiGet<EHRChart>(`/ehr?uhid=${encodeURIComponent(patientCode)}`);
       setChart({
         patient: data?.patient || null,
         encounters: Array.isArray(data?.encounters) ? data.encounters : [],
@@ -231,7 +231,7 @@ const EhrEmr = () => {
     try {
       await apiPost("/ehr", {
         action,
-        patient_code: resolvedCode,
+        uhid: resolvedCode,
         encounter_id: selectedEncounterId ? Number(selectedEncounterId) : null,
         performed_by: loggedInUser,
         ...payload,
@@ -260,7 +260,7 @@ const EhrEmr = () => {
     const baseUrl = import.meta.env.BASE_URL || "/";
     const uploadUrl = `${baseUrl}api/ehr-upload.php`;
     const formData = new FormData();
-    formData.append("patient_code", resolvedCode);
+    formData.append("uhid", resolvedCode);
     if (selectedEncounterId) formData.append("encounter_id", selectedEncounterId);
     formData.append("title", docForm.title || fileToUpload.name);
     formData.append("doc_type", docForm.doc_type || "General");
@@ -307,7 +307,7 @@ const EhrEmr = () => {
     try {
       await apiPost("/ehr", {
         action: "delete_document",
-        patient_code: resolvedCode,
+        uhid: resolvedCode,
         document_id: documentId,
         performed_by: loggedInUser,
       });
@@ -331,7 +331,7 @@ const EhrEmr = () => {
                 </CardHeader>
                 <CardContent className="grid gap-4 md:grid-cols-3">
                   <div className="space-y-2 md:col-span-2">
-                    <Label>Patient (Name - Code)</Label>
+                    <Label>Patient (UHID)</Label>
                     <Input
                       ref={patientLookupRef}
                       value={patientLookup}
@@ -348,12 +348,12 @@ const EhrEmr = () => {
                     />
                     <datalist id="ehr-patient-options">
                       {patients.map((p) => (
-                        <option key={p.patient_code} value={`${p.name} - ${p.patient_code}`} />
+                        <option key={p.uhid} value={`${p.name} - ${p.uhid}`} />
                       ))}
                     </datalist>
                   </div>
                   <div className="space-y-2">
-                    <Label>Selected Patient Code</Label>
+                    <Label>Selected UHID</Label>
                     <Input value={selectedPatientCode} readOnly disabled className="bg-muted" />
                   </div>
 
@@ -981,8 +981,8 @@ const EhrEmr = () => {
                 <CardHeader>
                   <CardTitle>
                     {`Documents List: ${
-                      chart.patient?.patient_code
-                        ? `${chart.patient.patient_code}-${chart.patient?.name || ""}`
+                      chart.patient?.uhid
+                        ? `${chart.patient.uhid}-${chart.patient?.name || ""}`
                         : "—"
                     }`}
                   </CardTitle>

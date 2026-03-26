@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -75,6 +75,7 @@ const Settings = () => {
   const [serviceOriginalByKey, setServiceOriginalByKey] = useState<Record<string, ServiceConfigRow>>({});
   const [pendingFocusRowKey, setPendingFocusRowKey] = useState<string | null>(null);
   const serviceCodeInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const [servicesSearch, setServicesSearch] = useState("");
   const [userRows, setUserRows] = useState<LoginUserRow[]>([]);
   const [usersLoading, setUsersLoading] = useState(false);
   const [usersSavingId, setUsersSavingId] = useState<number | string | null>(null);
@@ -348,6 +349,24 @@ const Settings = () => {
     setPendingFocusRowKey(newRowKey);
   };
 
+  const filteredServiceRows = useMemo(() => {
+    const query = servicesSearch.trim().toLowerCase();
+    const indexedRows = serviceRows.map((row, index) => ({ row, index }));
+    if (!query) return indexedRows;
+    return indexedRows.filter(({ row }) => {
+      const feeText = String(row.fee_amount ?? "");
+      const gstText = String(row.gst ?? "");
+      return (
+        String(row.service_id ?? "").toLowerCase().includes(query) ||
+        row.service_code.toLowerCase().includes(query) ||
+        row.category.toLowerCase().includes(query) ||
+        row.service_name.toLowerCase().includes(query) ||
+        feeText.toLowerCase().includes(query) ||
+        gstText.toLowerCase().includes(query)
+      );
+    });
+  }, [serviceRows, servicesSearch]);
+
   const updateUserRow = (index: number, key: keyof LoginUserRow, value: string) => {
     if (!canEditSettings) return;
     setUserRows((prev) => prev.map((row, idx) => (idx === index ? { ...row, [key]: value } : row)));
@@ -494,8 +513,8 @@ const Settings = () => {
 
   return (
     <DashboardLayout title="Settings" subtitle="System configuration">
-      <div className="max-w-7xl space-y-6">
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+      <div className="w-full space-y-6">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
           <Card className="border-none shadow-sm">
             <CardHeader><CardTitle className="text-base">Hospital Information</CardTitle></CardHeader>
             <CardContent className="space-y-4">
@@ -531,7 +550,7 @@ const Settings = () => {
             </CardContent>
           </Card>
 
-          <Card className="border-none shadow-sm h-fit">
+          <Card className="border-none shadow-sm">
             <CardHeader><CardTitle className="text-base">Users</CardTitle></CardHeader>
             <CardContent className="space-y-4">
               {usersLoading ? (
@@ -541,12 +560,12 @@ const Settings = () => {
                   <Table>
                     <TableHeader>
                       <TableRow>
-                        <TableHead>id</TableHead>
-                        <TableHead>username</TableHead>
-                        <TableHead>login_type</TableHead>
-                        <TableHead>initials</TableHead>
-                        <TableHead>email</TableHead>
-                        <TableHead className="text-right">Actions</TableHead>
+                        <TableHead>ID</TableHead>
+                        <TableHead>User Name</TableHead>
+                        <TableHead>Login Type</TableHead>
+                        <TableHead>Initials</TableHead>
+                        <TableHead>Email</TableHead>
+                        <TableHead>Actions</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -567,8 +586,8 @@ const Settings = () => {
                               <TableCell><Input value={row.login_type} disabled={!canEditSettings || !isEditingRow} onChange={(e) => updateUserRow(index, "login_type", e.target.value)} /></TableCell>
                               <TableCell><Input value={row.initials} disabled={!canEditSettings || !isEditingRow} onChange={(e) => updateUserRow(index, "initials", e.target.value)} /></TableCell>
                               <TableCell><Input value={row.email} disabled={!canEditSettings || !isEditingRow} onChange={(e) => updateUserRow(index, "email", e.target.value)} /></TableCell>
-                              <TableCell className="text-right">
-                                <div className="flex justify-end gap-1">
+                              <TableCell>
+                                <div className="flex justify-start gap-1">
                                   <Button type="button" variant="ghost" size="icon" title="Edit" disabled={!canEditSettings || isSavingRow || isDeletingRow} onClick={() => setUserRowEditing(row, index, true)}>
                                     <Pencil className="h-4 w-4" />
                                   </Button>
@@ -610,6 +629,20 @@ const Settings = () => {
         <Card className="border-none shadow-sm">
           <CardHeader><CardTitle className="text-base font-bold text-black">Configure Services</CardTitle></CardHeader>
           <CardContent className="space-y-4 min-h-[560px]">
+            <div className="flex items-end justify-between gap-3">
+              <div className="max-w-sm w-full">
+                <Label htmlFor="services-search">Search</Label>
+                <Input
+                  id="services-search"
+                  placeholder="Search by code, category, name, fee, GST"
+                  value={servicesSearch}
+                  onChange={(e) => setServicesSearch(e.target.value)}
+                />
+              </div>
+              <Button onClick={handleAddService} disabled={!canEditSettings || servicesLoading || servicesSavingId !== null || servicesDeletingId !== null}>
+                +New Service
+              </Button>
+            </div>
             {servicesLoading ? (
               <p className="text-sm text-muted-foreground">Loading services...</p>
             ) : (
@@ -617,24 +650,24 @@ const Settings = () => {
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>service_id</TableHead>
-                      <TableHead>service_code</TableHead>
-                      <TableHead>category</TableHead>
-                      <TableHead>service_name</TableHead>
-                      <TableHead>fee_amount</TableHead>
-                      <TableHead>gst</TableHead>
-                      <TableHead className="text-right">Actions</TableHead>
+                      <TableHead>Service ID</TableHead>
+                      <TableHead>Service Code</TableHead>
+                      <TableHead>Category</TableHead>
+                      <TableHead>Service Name</TableHead>
+                      <TableHead>Fee Amount</TableHead>
+                      <TableHead>GST</TableHead>
+                      <TableHead>Actions</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {serviceRows.length === 0 ? (
+                    {filteredServiceRows.length === 0 ? (
                       <TableRow>
                         <TableCell colSpan={7} className="text-center text-muted-foreground py-8">
-                          No service records
+                          {serviceRows.length === 0 ? "No service records" : "No matching services"}
                         </TableCell>
                       </TableRow>
                     ) : (
-                      serviceRows.map((row, index) => {
+                      filteredServiceRows.map(({ row, index }) => {
                         const rowKey = getServiceRowKey(row, index);
                         const isEditingRow = isServiceRowEditing(row, index);
                         const isSavingRow = servicesSavingId === rowKey;
@@ -680,8 +713,8 @@ const Settings = () => {
                                 onChange={(e) => updateServiceRow(index, "gst", e.target.value)}
                               />
                             </TableCell>
-                            <TableCell className="text-right">
-                              <div className="flex justify-end gap-1">
+                            <TableCell>
+                              <div className="flex justify-start gap-1">
                                 <Button
                                   type="button"
                                   variant="ghost"
@@ -733,11 +766,6 @@ const Settings = () => {
                 </Table>
               </div>
             )}
-            <div className="flex justify-end border-t pt-3">
-              <Button onClick={handleAddService} disabled={!canEditSettings || servicesLoading || servicesSavingId !== null || servicesDeletingId !== null}>
-                +New Service
-              </Button>
-            </div>
           </CardContent>
         </Card>
       </div>

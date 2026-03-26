@@ -12,12 +12,12 @@ function ensure_app_sequences_table(PDO $pdo): void {
   );
 }
 
-function max_patient_code_suffix(PDO $pdo): int {
+function max_uhid_suffix(PDO $pdo): int {
   $max = 5000;
 
   $sources = [
-    "SELECT MAX(CAST(SUBSTRING_INDEX(patient_code, '-', -1) AS UNSIGNED)) AS n FROM patients WHERE patient_code REGEXP '^(PT|PKD)-[0-9]+$'",
-    "SELECT MAX(CAST(SUBSTRING_INDEX(patient_code, '-', -1) AS UNSIGNED)) AS n FROM appointments WHERE patient_code REGEXP '^(PT|PKD)-[0-9]+$'",
+    "SELECT MAX(CAST(SUBSTRING_INDEX(uhid, '-', -1) AS UNSIGNED)) AS n FROM patients WHERE uhid REGEXP '^(PT|PKD)-[0-9]+$'",
+    "SELECT MAX(CAST(SUBSTRING_INDEX(uhid, '-', -1) AS UNSIGNED)) AS n FROM appointments WHERE uhid REGEXP '^(PT|PKD)-[0-9]+$'",
   ];
 
   foreach ($sources as $sql) {
@@ -34,7 +34,7 @@ function max_patient_code_suffix(PDO $pdo): int {
   }
 
   try {
-    $stmt = $pdo->query("SELECT MAX(CAST(SUBSTRING_INDEX(patient_code, '-', -1) AS UNSIGNED)) AS n FROM patient_journal WHERE patient_code REGEXP '^(PT|PKD)-[0-9]+$'");
+    $stmt = $pdo->query("SELECT MAX(CAST(SUBSTRING_INDEX(uhid, '-', -1) AS UNSIGNED)) AS n FROM patient_journal WHERE uhid REGEXP '^(PT|PKD)-[0-9]+$'");
     $row = $stmt->fetch(PDO::FETCH_ASSOC);
     $n = (int)($row["n"] ?? 0);
     if ($n > $max) {
@@ -47,16 +47,16 @@ function max_patient_code_suffix(PDO $pdo): int {
   return $max;
 }
 
-function seed_patient_code_sequence_if_needed(PDO $pdo): void {
+function seed_uhid_sequence_if_needed(PDO $pdo): void {
   ensure_app_sequences_table($pdo);
   $stmt = $pdo->prepare("SELECT next_num FROM app_sequences WHERE sequence_name = :name LIMIT 1");
-  $stmt->execute([":name" => "patient_code"]);
+  $stmt->execute([":name" => "uhid"]);
   $row = $stmt->fetch(PDO::FETCH_ASSOC);
   if ($row) {
     return;
   }
 
-  $seed = max_patient_code_suffix($pdo) + 1;
+  $seed = max_uhid_suffix($pdo) + 1;
   if ($seed < 5001) {
     $seed = 5001;
   }
@@ -67,13 +67,13 @@ function seed_patient_code_sequence_if_needed(PDO $pdo): void {
      ON DUPLICATE KEY UPDATE next_num = GREATEST(next_num, VALUES(next_num))"
   );
   $insert->execute([
-    ":name" => "patient_code",
+    ":name" => "uhid",
     ":next_num" => $seed,
   ]);
 }
 
-function next_patient_code(PDO $pdo): string {
-  seed_patient_code_sequence_if_needed($pdo);
+function next_uhid(PDO $pdo): string {
+  seed_uhid_sequence_if_needed($pdo);
 
   $startedTx = false;
   if (!$pdo->inTransaction()) {
@@ -83,10 +83,10 @@ function next_patient_code(PDO $pdo): string {
 
   try {
     $lock = $pdo->prepare("SELECT next_num FROM app_sequences WHERE sequence_name = :name FOR UPDATE");
-    $lock->execute([":name" => "patient_code"]);
+    $lock->execute([":name" => "uhid"]);
     $row = $lock->fetch(PDO::FETCH_ASSOC);
     if (!$row) {
-      throw new RuntimeException("patient_code sequence row missing");
+      throw new RuntimeException("uhid sequence row missing");
     }
 
     $current = (int)$row["next_num"];
@@ -96,7 +96,7 @@ function next_patient_code(PDO $pdo): string {
 
     $update = $pdo->prepare("UPDATE app_sequences SET next_num = :next_num WHERE sequence_name = :name");
     $update->execute([
-      ":name" => "patient_code",
+      ":name" => "uhid",
       ":next_num" => $current + 1,
     ]);
 

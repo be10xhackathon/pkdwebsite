@@ -85,27 +85,27 @@ const hasForeignKey = async (tableName, columnName, referencedTable, referencedC
 };
 
 const resolvePatientCodeFromPayload = async (payload = {}) => {
-  const directCode = toNullableText(payload.patient_code);
+  const directCode = toNullableText(payload.uhid);
   if (directCode) return directCode;
 
   const patientId = toNullableText(payload.patient_id);
   if (patientId) {
-    const byId = await query(`SELECT patient_code FROM patients WHERE id = ? LIMIT 1`, [patientId]);
-    if (byId.length && byId[0].patient_code) return byId[0].patient_code;
+    const byId = await query(`SELECT uhid FROM patients WHERE id = ? LIMIT 1`, [patientId]);
+    if (byId.length && byId[0].uhid) return byId[0].uhid;
   }
 
   const patientName = toNullableText(payload.patient_name);
   const location = toNullableText(payload.location);
   if (patientName && location) {
     const byName = await query(
-      `SELECT patient_code
+      `SELECT uhid
        FROM patients
        WHERE LOWER(name) = LOWER(?) AND LOWER(location) = LOWER(?)
        ORDER BY created_at DESC
        LIMIT 1`,
       [patientName, location]
     );
-    if (byName.length && byName[0].patient_code) return byName[0].patient_code;
+    if (byName.length && byName[0].uhid) return byName[0].uhid;
   }
 
   return null;
@@ -115,7 +115,7 @@ const ensureSchema = async () => {
   await query(`
     CREATE TABLE IF NOT EXISTS patients (
       id VARCHAR(36) PRIMARY KEY,
-      patient_code VARCHAR(32) NOT NULL UNIQUE,
+      uhid VARCHAR(32) NOT NULL UNIQUE,
       name VARCHAR(191) NOT NULL,
       age INT NOT NULL,
       gender ENUM('Male','Female','Other') NOT NULL DEFAULT 'Male',
@@ -169,7 +169,7 @@ const ensureSchema = async () => {
 
   // Remove mismatching appointments for whichever linkage column exists.
   const appointmentsHasPatientId = await hasColumn("appointments", "patient_id");
-  const appointmentsHasPatientCode = await hasColumn("appointments", "patient_code");
+  const appointmentsHasPatientCode = await hasColumn("appointments", "uhid");
   if (appointmentsHasPatientId) {
     await query(`
       DELETE a
@@ -181,15 +181,15 @@ const ensureSchema = async () => {
     await query(`
       DELETE a
       FROM appointments a
-      LEFT JOIN patients p ON p.patient_code = a.patient_code
-      WHERE a.patient_code IS NOT NULL AND p.patient_code IS NULL
+      LEFT JOIN patients p ON p.uhid = a.uhid
+      WHERE a.uhid IS NOT NULL AND p.uhid IS NULL
     `);
   }
 
   await query(`
     CREATE TABLE IF NOT EXISTS ipd_admissions (
       id VARCHAR(36) PRIMARY KEY,
-      patient_code VARCHAR(32) NULL,
+      uhid VARCHAR(32) NULL,
       patient_id VARCHAR(36) NOT NULL,
       patient_name VARCHAR(191) NOT NULL,
       age INT NOT NULL,
@@ -213,7 +213,7 @@ const ensureSchema = async () => {
 
   // Reconcile legacy/non-standard ipd_admissions schemas.
   await ensureColumn("ipd_admissions", "patient_id", "VARCHAR(36) NULL");
-  await ensureColumn("ipd_admissions", "patient_code", "VARCHAR(32) NULL");
+  await ensureColumn("ipd_admissions", "uhid", "VARCHAR(32) NULL");
   await ensureColumn("ipd_admissions", "patient_name", "VARCHAR(191) NULL");
   await ensureColumn("ipd_admissions", "age", "INT NOT NULL DEFAULT 0");
   await ensureColumn("ipd_admissions", "gender", "VARCHAR(20) NOT NULL DEFAULT 'Male'");
@@ -229,14 +229,14 @@ const ensureSchema = async () => {
   await ensureColumn("ipd_admissions", "notes", "TEXT NULL");
 
   const ipdHasPatientId = await hasColumn("ipd_admissions", "patient_id");
-  const ipdHasPatientCode = await hasColumn("ipd_admissions", "patient_code");
+  const ipdHasPatientCode = await hasColumn("ipd_admissions", "uhid");
 
   if (ipdHasPatientCode && ipdHasPatientId) {
     await query(`
       UPDATE ipd_admissions i
       INNER JOIN patients p ON p.id = i.patient_id
-      SET i.patient_code = p.patient_code
-      WHERE (i.patient_code IS NULL OR i.patient_code = '')
+      SET i.uhid = p.uhid
+      WHERE (i.uhid IS NULL OR i.uhid = '')
     `);
   }
 
@@ -244,8 +244,8 @@ const ensureSchema = async () => {
     await query(`
       DELETE i
       FROM ipd_admissions i
-      LEFT JOIN patients p ON p.patient_code = i.patient_code
-      WHERE i.patient_code IS NOT NULL AND i.patient_code <> '' AND p.patient_code IS NULL
+      LEFT JOIN patients p ON p.uhid = i.uhid
+      WHERE i.uhid IS NOT NULL AND i.uhid <> '' AND p.uhid IS NULL
     `);
   } else if (ipdHasPatientId) {
     await query(`
@@ -259,7 +259,7 @@ const ensureSchema = async () => {
   await query(`
     CREATE TABLE IF NOT EXISTS opd_visits (
       id VARCHAR(36) PRIMARY KEY,
-      patient_code VARCHAR(32) NOT NULL,
+      uhid VARCHAR(32) NOT NULL,
       patient_id VARCHAR(36) NULL,
       patient_name VARCHAR(191) NOT NULL,
       age INT NOT NULL,
@@ -272,10 +272,10 @@ const ensureSchema = async () => {
       status ENUM('Waiting','In Consultation','Completed') NOT NULL DEFAULT 'Waiting',
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-      INDEX idx_opd_visits_patient_code (patient_code),
+      INDEX idx_opd_visits_uhid (uhid),
       INDEX idx_opd_visits_visit_date (visit_date),
-      CONSTRAINT fk_opd_visits_patient_code
-        FOREIGN KEY (patient_code) REFERENCES patients(patient_code)
+      CONSTRAINT fk_opd_visits_uhid
+        FOREIGN KEY (uhid) REFERENCES patients(uhid)
         ON DELETE CASCADE ON UPDATE CASCADE
     )
   `);
@@ -302,7 +302,7 @@ const ensureSchema = async () => {
     CREATE TABLE IF NOT EXISTS bills_master (
       bill_id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
       bill_no VARCHAR(40) NOT NULL UNIQUE,
-      patient_code VARCHAR(32) NOT NULL,
+      uhid VARCHAR(32) NOT NULL,
       appointment_id VARCHAR(36) NULL,
       opd_visit_id VARCHAR(36) NULL,
       ipd_admission_id VARCHAR(36) NULL,
@@ -325,14 +325,14 @@ const ensureSchema = async () => {
       updated_by VARCHAR(100) NULL,
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-      INDEX idx_bills_master_patient_code (patient_code),
+      INDEX idx_bills_master_uhid (uhid),
       INDEX idx_bills_master_bill_date (bill_date),
       INDEX idx_bills_master_payment_status (payment_status),
       INDEX idx_bills_master_appointment_id (appointment_id),
       INDEX idx_bills_master_opd_visit_id (opd_visit_id),
       INDEX idx_bills_master_ipd_admission_id (ipd_admission_id),
-      CONSTRAINT fk_bills_master_patient_code
-        FOREIGN KEY (patient_code) REFERENCES patients(patient_code)
+      CONSTRAINT fk_bills_master_uhid
+        FOREIGN KEY (uhid) REFERENCES patients(uhid)
         ON UPDATE CASCADE ON DELETE RESTRICT,
       CONSTRAINT fk_bills_master_appointment
         FOREIGN KEY (appointment_id) REFERENCES appointments(id)
@@ -379,7 +379,7 @@ const ensureSchema = async () => {
     )
   `);
 
-  await ensureColumn("opd_visits", "patient_code", "VARCHAR(32) NULL");
+  await ensureColumn("opd_visits", "uhid", "VARCHAR(32) NULL");
   await ensureColumn("opd_visits", "patient_id", "VARCHAR(36) NULL");
   await ensureColumn("opd_visits", "patient_name", "VARCHAR(191) NULL");
   await ensureColumn("opd_visits", "age", "INT NOT NULL DEFAULT 0");
@@ -391,14 +391,14 @@ const ensureSchema = async () => {
   await ensureColumn("opd_visits", "token_no", "VARCHAR(32) NULL");
   await ensureColumn("opd_visits", "status", "VARCHAR(30) NOT NULL DEFAULT 'Waiting'");
 
-  const opdHasPatientCode = await hasColumn("opd_visits", "patient_code");
+  const opdHasPatientCode = await hasColumn("opd_visits", "uhid");
   const opdHasPatientId = await hasColumn("opd_visits", "patient_id");
   if (opdHasPatientCode && opdHasPatientId) {
     await query(`
       UPDATE opd_visits o
       INNER JOIN patients p ON p.id = o.patient_id
-      SET o.patient_code = p.patient_code
-      WHERE (o.patient_code IS NULL OR o.patient_code = '')
+      SET o.uhid = p.uhid
+      WHERE (o.uhid IS NULL OR o.uhid = '')
     `);
   }
 
@@ -406,30 +406,30 @@ const ensureSchema = async () => {
     await query(`
       DELETE o
       FROM opd_visits o
-      LEFT JOIN patients p ON p.patient_code = o.patient_code
-      WHERE o.patient_code IS NOT NULL AND o.patient_code <> '' AND p.patient_code IS NULL
+      LEFT JOIN patients p ON p.uhid = o.uhid
+      WHERE o.uhid IS NOT NULL AND o.uhid <> '' AND p.uhid IS NULL
     `);
   }
 
-  const fkExists = await hasForeignKey("opd_visits", "patient_code", "patients", "patient_code");
+  const fkExists = await hasForeignKey("opd_visits", "uhid", "patients", "uhid");
   if (!fkExists) {
     try {
       await query(`
         ALTER TABLE opd_visits
-        ADD CONSTRAINT fk_opd_visits_patient_code
-        FOREIGN KEY (patient_code) REFERENCES patients(patient_code)
+        ADD CONSTRAINT fk_opd_visits_uhid
+        FOREIGN KEY (uhid) REFERENCES patients(uhid)
         ON DELETE CASCADE ON UPDATE CASCADE
       `);
     } catch (error) {
-      console.warn("Could not add fk_opd_visits_patient_code:", error?.message || error);
+      console.warn("Could not add fk_opd_visits_uhid:", error?.message || error);
     }
   }
 };
 
 const recalculateDoctorPatientCounts = async () => {
   const hasPatientName = await hasColumn("appointments", "patient_name");
-  const hasPatientCode = await hasColumn("appointments", "patient_code");
-  const distinctPatientExpr = hasPatientName ? "patient_name" : hasPatientCode ? "patient_code" : "id";
+  const hasPatientCode = await hasColumn("appointments", "uhid");
+  const distinctPatientExpr = hasPatientName ? "patient_name" : hasPatientCode ? "uhid" : "id";
 
   const counts = await query(`
     SELECT doctor_name, COUNT(DISTINCT ${distinctPatientExpr}) AS patient_count
@@ -514,9 +514,9 @@ app.get("/api/services", async (_req, res) => {
 app.get("/api/patients", async (_req, res) => {
   try {
     const rows = await query(`
-      SELECT id, patient_code, name, age, gender, mobile, location, status, registered_date, initials
+      SELECT id, uhid, name, age, gender, mobile, location, status, registered_date, initials
       FROM patients
-      ORDER BY patient_code DESC
+      ORDER BY uhid DESC
     `);
     res.json(rows);
   } catch (error) {
@@ -529,11 +529,11 @@ app.post("/api/patients", async (req, res) => {
     const payload = req.body || {};
     const id = payload.id || randomUUID();
     await query(
-      `INSERT INTO patients (id, patient_code, name, age, gender, mobile, location, status, registered_date, initials)
+      `INSERT INTO patients (id, uhid, name, age, gender, mobile, location, status, registered_date, initials)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
-        payload.patient_code,
+        payload.uhid,
         payload.name,
         Number.parseInt(payload.age, 10),
         payload.gender || "Male",
@@ -664,12 +664,12 @@ app.delete("/api/doctors/:id", async (req, res) => {
 app.get("/api/appointments", async (_req, res) => {
   try {
     const hasPatientId = await hasColumn("appointments", "patient_id");
-    const hasPatientCode = await hasColumn("appointments", "patient_code");
+    const hasPatientCode = await hasColumn("appointments", "uhid");
     const hasPatientName = await hasColumn("appointments", "patient_name");
     const hasLocation = await hasColumn("appointments", "location");
 
     const joinClause = hasPatientCode
-      ? "LEFT JOIN patients p ON p.patient_code = a.patient_code"
+      ? "LEFT JOIN patients p ON p.uhid = a.uhid"
       : hasPatientId
       ? "LEFT JOIN patients p ON p.id = a.patient_id"
       : "";
@@ -700,7 +700,7 @@ app.post("/api/appointments", async (req, res) => {
     const payload = req.body || {};
     const id = payload.id || randomUUID();
     const hasPatientId = await hasColumn("appointments", "patient_id");
-    const hasPatientCode = await hasColumn("appointments", "patient_code");
+    const hasPatientCode = await hasColumn("appointments", "uhid");
     const hasPatientName = await hasColumn("appointments", "patient_name");
     const hasLocation = await hasColumn("appointments", "location");
 
@@ -720,7 +720,7 @@ app.post("/api/appointments", async (req, res) => {
       values.push(toNullableText(payload.patient_id));
     }
     if (hasPatientCode) {
-      columns.push("patient_code");
+      columns.push("uhid");
       values.push(patientCode);
     }
     if (hasPatientName) {
@@ -757,7 +757,7 @@ app.put("/api/appointments/:id", async (req, res) => {
     const { id } = req.params;
     const payload = req.body || {};
     const hasPatientId = await hasColumn("appointments", "patient_id");
-    const hasPatientCode = await hasColumn("appointments", "patient_code");
+    const hasPatientCode = await hasColumn("appointments", "uhid");
     const hasPatientName = await hasColumn("appointments", "patient_name");
     const hasLocation = await hasColumn("appointments", "location");
 
@@ -777,7 +777,7 @@ app.put("/api/appointments/:id", async (req, res) => {
       values.push(toNullableText(payload.patient_id));
     }
     if (hasPatientCode) {
-      setParts.push("patient_code = ?");
+      setParts.push("uhid = ?");
       values.push(patientCode);
     }
     if (hasPatientName) {
@@ -825,11 +825,11 @@ app.delete("/api/appointments/:id", async (req, res) => {
 app.get("/api/ipd-admissions", async (_req, res) => {
   try {
     const ipdIdColumn = (await firstExistingColumn("ipd_admissions", ["ipd_id", "appt_id", "id"])) || "ipd_id";
-    const hasPatientCode = await hasColumn("ipd_admissions", "patient_code");
+    const hasPatientCode = await hasColumn("ipd_admissions", "uhid");
     const hasPatientId = await hasColumn("ipd_admissions", "patient_id");
     const patientsHasId = await hasColumn("patients", "id");
     const joinClause = hasPatientCode
-      ? "LEFT JOIN patients p ON p.patient_code = i.patient_code"
+      ? "LEFT JOIN patients p ON p.uhid = i.uhid"
       : hasPatientId && patientsHasId
       ? "LEFT JOIN patients p ON p.id = i.patient_id"
       : "";
@@ -837,7 +837,7 @@ app.get("/api/ipd-admissions", async (_req, res) => {
     const rows = await query(`
       SELECT
         i.${ipdIdColumn} AS id,
-        ${hasPatientCode ? "i.patient_code" : "COALESCE(p.patient_code, NULL) AS patient_code"},
+        ${hasPatientCode ? "i.uhid" : "COALESCE(p.uhid, NULL) AS uhid"},
         ${hasPatientId ? "i.patient_id" : patientsHasId ? "COALESCE(p.id, NULL) AS patient_id" : "NULL AS patient_id"},
         i.patient_name,
         i.age,
@@ -869,23 +869,23 @@ app.post("/api/ipd-admissions", async (req, res) => {
     const ipdIdColumn = (await firstExistingColumn("ipd_admissions", ["ipd_id", "id"])) || "ipd_id";
     const hasApptId = await hasColumn("ipd_admissions", "appt_id");
 
-    let patientCode = toNullableText(payload.patient_code);
+    let patientCode = toNullableText(payload.uhid);
     const patientIdInput = toNullableText(payload.patient_id);
     const patientsHasId = await hasColumn("patients", "id");
     if (!patientCode && patientIdInput && patientsHasId) {
-      const codeRows = await query(`SELECT patient_code FROM patients WHERE id = ? LIMIT 1`, [patientIdInput]);
-      patientCode = codeRows[0]?.patient_code || null;
+      const codeRows = await query(`SELECT uhid FROM patients WHERE id = ? LIMIT 1`, [patientIdInput]);
+      patientCode = codeRows[0]?.uhid || null;
     }
     if (!patientCode) {
-      return res.status(400).json({ message: "Patient code is required." });
+      return res.status(400).json({ message: "UHID is required." });
     }
 
-    const patientRows = await query(`SELECT ${patientsHasId ? "id, " : ""}patient_code FROM patients WHERE patient_code = ? LIMIT 1`, [patientCode]);
+    const patientRows = await query(`SELECT ${patientsHasId ? "id, " : ""}uhid FROM patients WHERE uhid = ? LIMIT 1`, [patientCode]);
     if (!patientRows.length) {
-      return res.status(400).json({ message: "Patient code not found in Patients table." });
+      return res.status(400).json({ message: "UHID not found in Patients table." });
     }
     const patientId = patientsHasId ? patientRows[0].id : null;
-    const hasPatientCode = await hasColumn("ipd_admissions", "patient_code");
+    const hasPatientCode = await hasColumn("ipd_admissions", "uhid");
     const hasPatientId = await hasColumn("ipd_admissions", "patient_id");
 
     const columns = [ipdIdColumn];
@@ -895,7 +895,7 @@ app.post("/api/ipd-admissions", async (req, res) => {
       values.push(toNullableText(payload.appt_id));
     }
     if (hasPatientCode) {
-      columns.push("patient_code");
+      columns.push("uhid");
       values.push(patientCode);
     }
     if (hasPatientId && patientId) {
@@ -952,29 +952,29 @@ app.put("/api/ipd-admissions/:id", async (req, res) => {
     const ipdIdColumn = await firstExistingColumn("ipd_admissions", ["ipd_id", "appt_id", "id"]);
     if (!ipdIdColumn) return res.status(500).json({ message: "IPD identifier column not found." });
 
-    let patientCode = toNullableText(payload.patient_code);
+    let patientCode = toNullableText(payload.uhid);
     const patientIdInput = toNullableText(payload.patient_id);
     const patientsHasId = await hasColumn("patients", "id");
     if (!patientCode && patientIdInput && patientsHasId) {
-      const codeRows = await query(`SELECT patient_code FROM patients WHERE id = ? LIMIT 1`, [patientIdInput]);
-      patientCode = codeRows[0]?.patient_code || null;
+      const codeRows = await query(`SELECT uhid FROM patients WHERE id = ? LIMIT 1`, [patientIdInput]);
+      patientCode = codeRows[0]?.uhid || null;
     }
     if (!patientCode) {
-      return res.status(400).json({ message: "Patient code is required." });
+      return res.status(400).json({ message: "UHID is required." });
     }
 
-    const patientRows = await query(`SELECT ${patientsHasId ? "id, " : ""}patient_code FROM patients WHERE patient_code = ? LIMIT 1`, [patientCode]);
+    const patientRows = await query(`SELECT ${patientsHasId ? "id, " : ""}uhid FROM patients WHERE uhid = ? LIMIT 1`, [patientCode]);
     if (!patientRows.length) {
-      return res.status(400).json({ message: "Patient code not found in Patients table." });
+      return res.status(400).json({ message: "UHID not found in Patients table." });
     }
     const patientId = patientsHasId ? patientRows[0].id : null;
-    const hasPatientCode = await hasColumn("ipd_admissions", "patient_code");
+    const hasPatientCode = await hasColumn("ipd_admissions", "uhid");
     const hasPatientId = await hasColumn("ipd_admissions", "patient_id");
 
     const setParts = [];
     const values = [];
     if (hasPatientCode) {
-      setParts.push("patient_code = ?");
+      setParts.push("uhid = ?");
       values.push(patientCode);
     }
     if (hasPatientId && patientId) {
@@ -1039,11 +1039,11 @@ app.delete("/api/ipd-admissions/:id", async (req, res) => {
 app.get("/api/opd-visits", async (_req, res) => {
   try {
     const opdIdColumn = (await firstExistingColumn("opd_visits", ["opt_id", "appt_id", "opd_id", "id"])) || "opt_id";
-    const hasPatientCode = await hasColumn("opd_visits", "patient_code");
+    const hasPatientCode = await hasColumn("opd_visits", "uhid");
     const hasPatientId = await hasColumn("opd_visits", "patient_id");
     const patientsHasId = await hasColumn("patients", "id");
     const joinClause = hasPatientCode
-      ? "LEFT JOIN patients p ON p.patient_code = o.patient_code"
+      ? "LEFT JOIN patients p ON p.uhid = o.uhid"
       : hasPatientId && patientsHasId
       ? "LEFT JOIN patients p ON p.id = o.patient_id"
       : "";
@@ -1051,7 +1051,7 @@ app.get("/api/opd-visits", async (_req, res) => {
     const rows = await query(`
       SELECT
         o.${opdIdColumn} AS id,
-        ${hasPatientCode ? "o.patient_code" : "COALESCE(p.patient_code, NULL) AS patient_code"},
+        ${hasPatientCode ? "o.uhid" : "COALESCE(p.uhid, NULL) AS uhid"},
         ${hasPatientId ? "o.patient_id" : patientsHasId ? "COALESCE(p.id, NULL) AS patient_id" : "NULL AS patient_id"},
         o.patient_name,
         o.age,
@@ -1079,23 +1079,23 @@ app.post("/api/opd-visits", async (req, res) => {
     const opdIdColumn = (await firstExistingColumn("opd_visits", ["opt_id", "opd_id", "id"])) || "opt_id";
     const hasApptId = await hasColumn("opd_visits", "appt_id");
 
-    let patientCode = toNullableText(payload.patient_code);
+    let patientCode = toNullableText(payload.uhid);
     const patientIdInput = toNullableText(payload.patient_id);
     const patientsHasId = await hasColumn("patients", "id");
     if (!patientCode && patientIdInput && patientsHasId) {
-      const codeRows = await query(`SELECT patient_code FROM patients WHERE id = ? LIMIT 1`, [patientIdInput]);
-      patientCode = codeRows[0]?.patient_code || null;
+      const codeRows = await query(`SELECT uhid FROM patients WHERE id = ? LIMIT 1`, [patientIdInput]);
+      patientCode = codeRows[0]?.uhid || null;
     }
     if (!patientCode) {
-      return res.status(400).json({ message: "Patient code is required." });
+      return res.status(400).json({ message: "UHID is required." });
     }
 
-    const patientRows = await query(`SELECT ${patientsHasId ? "id, " : ""}patient_code FROM patients WHERE patient_code = ? LIMIT 1`, [patientCode]);
+    const patientRows = await query(`SELECT ${patientsHasId ? "id, " : ""}uhid FROM patients WHERE uhid = ? LIMIT 1`, [patientCode]);
     if (!patientRows.length) {
-      return res.status(400).json({ message: "Patient code not found in Patients table." });
+      return res.status(400).json({ message: "UHID not found in Patients table." });
     }
     const patientId = patientsHasId ? patientRows[0].id : null;
-    const hasPatientCode = await hasColumn("opd_visits", "patient_code");
+    const hasPatientCode = await hasColumn("opd_visits", "uhid");
     const hasPatientId = await hasColumn("opd_visits", "patient_id");
 
     const columns = [opdIdColumn];
@@ -1105,7 +1105,7 @@ app.post("/api/opd-visits", async (req, res) => {
       values.push(toNullableText(payload.appt_id));
     }
     if (hasPatientCode) {
-      columns.push("patient_code");
+      columns.push("uhid");
       values.push(patientCode);
     }
     if (hasPatientId && patientId) {
@@ -1144,28 +1144,28 @@ app.put("/api/opd-visits/:id", async (req, res) => {
     const opdIdColumn = await firstExistingColumn("opd_visits", ["opt_id", "appt_id", "opd_id", "id"]);
     if (!opdIdColumn) return res.status(500).json({ message: "OPD identifier column not found." });
 
-    let patientCode = toNullableText(payload.patient_code);
+    let patientCode = toNullableText(payload.uhid);
     const patientIdInput = toNullableText(payload.patient_id);
     const patientsHasId = await hasColumn("patients", "id");
     if (!patientCode && patientIdInput && patientsHasId) {
-      const codeRows = await query(`SELECT patient_code FROM patients WHERE id = ? LIMIT 1`, [patientIdInput]);
-      patientCode = codeRows[0]?.patient_code || null;
+      const codeRows = await query(`SELECT uhid FROM patients WHERE id = ? LIMIT 1`, [patientIdInput]);
+      patientCode = codeRows[0]?.uhid || null;
     }
     if (!patientCode) {
-      return res.status(400).json({ message: "Patient code is required." });
+      return res.status(400).json({ message: "UHID is required." });
     }
 
-    const patientRows = await query(`SELECT ${patientsHasId ? "id, " : ""}patient_code FROM patients WHERE patient_code = ? LIMIT 1`, [patientCode]);
+    const patientRows = await query(`SELECT ${patientsHasId ? "id, " : ""}uhid FROM patients WHERE uhid = ? LIMIT 1`, [patientCode]);
     if (!patientRows.length) {
-      return res.status(400).json({ message: "Patient code not found in Patients table." });
+      return res.status(400).json({ message: "UHID not found in Patients table." });
     }
     const patientId = patientsHasId ? patientRows[0].id : null;
-    const hasPatientCode = await hasColumn("opd_visits", "patient_code");
+    const hasPatientCode = await hasColumn("opd_visits", "uhid");
     const hasPatientId = await hasColumn("opd_visits", "patient_id");
     const setParts = [];
     const values = [];
     if (hasPatientCode) {
-      setParts.push("patient_code = ?");
+      setParts.push("uhid = ?");
       values.push(patientCode);
     }
     if (hasPatientId && patientId) {
@@ -1201,7 +1201,7 @@ app.put("/api/opd-visits/:id", async (req, res) => {
 app.get("/api/bills", async (req, res) => {
   try {
     const billIdFilter = toNullableText(req.query.bill_id);
-    const patientCodeFilter = toNullableText(req.query.patient_code);
+    const patientCodeFilter = toNullableText(req.query.uhid);
 
     const whereParts = [];
     const whereValues = [];
@@ -1210,7 +1210,7 @@ app.get("/api/bills", async (req, res) => {
       whereValues.push(Number.parseInt(billIdFilter, 10));
     }
     if (patientCodeFilter) {
-      whereParts.push("bm.patient_code = ?");
+      whereParts.push("bm.uhid = ?");
       whereValues.push(patientCodeFilter);
     }
 
@@ -1219,7 +1219,7 @@ app.get("/api/bills", async (req, res) => {
       SELECT
         bm.bill_id,
         bm.bill_no,
-        bm.patient_code,
+        bm.uhid,
         bm.appointment_id,
         bm.opd_visit_id,
         bm.ipd_admission_id,
@@ -1242,7 +1242,7 @@ app.get("/api/bills", async (req, res) => {
         bm.updated_at,
         p.name AS patient_name
       FROM bills_master bm
-      LEFT JOIN patients p ON p.patient_code = bm.patient_code
+      LEFT JOIN patients p ON p.uhid = bm.uhid
       ${whereParts.length ? `WHERE ${whereParts.join(" AND ")}` : ""}
       ORDER BY bm.bill_date DESC, bm.bill_id DESC
       `,
@@ -1303,18 +1303,18 @@ app.post("/api/bills", async (req, res) => {
   const connection = await pool.getConnection();
   try {
     const payload = req.body || {};
-    const patientCode = toNullableText(payload.patient_code);
+    const patientCode = toNullableText(payload.uhid);
     const detailsInput = Array.isArray(payload.details) ? payload.details : [];
     if (!patientCode) {
-      return res.status(400).json({ message: "Patient code is required." });
+      return res.status(400).json({ message: "UHID is required." });
     }
     if (!detailsInput.length) {
       return res.status(400).json({ message: "At least one bill item is required." });
     }
 
-    const [patientRows] = await connection.query(`SELECT patient_code FROM patients WHERE patient_code = ? LIMIT 1`, [patientCode]);
+    const [patientRows] = await connection.query(`SELECT uhid FROM patients WHERE uhid = ? LIMIT 1`, [patientCode]);
     if (!patientRows.length) {
-      return res.status(400).json({ message: "Patient code not found in Patients table." });
+      return res.status(400).json({ message: "UHID not found in Patients table." });
     }
 
     const normalizedDetails = detailsInput.map((line, idx) => {
@@ -1379,7 +1379,7 @@ app.post("/api/bills", async (req, res) => {
       `
       INSERT INTO bills_master
       (
-        bill_no, patient_code, appointment_id, opd_visit_id, ipd_admission_id, bill_date, bill_type,
+        bill_no, uhid, appointment_id, opd_visit_id, ipd_admission_id, bill_date, bill_type,
         subtotal, discount_amount, taxable_amount, tax_amount, round_off, total_amount,
         paid_amount, balance_amount, payment_status, payment_mode, insurance_provider, insurance_claim_no, notes
       )
@@ -1462,10 +1462,10 @@ app.put("/api/bills/:billId", async (req, res) => {
     }
 
     const payload = req.body || {};
-    const patientCode = toNullableText(payload.patient_code);
+    const patientCode = toNullableText(payload.uhid);
     const detailsInput = Array.isArray(payload.details) ? payload.details : [];
     if (!patientCode) {
-      return res.status(400).json({ message: "Patient code is required." });
+      return res.status(400).json({ message: "UHID is required." });
     }
     if (!detailsInput.length) {
       return res.status(400).json({ message: "At least one bill item is required." });
@@ -1528,7 +1528,7 @@ app.put("/api/bills/:billId", async (req, res) => {
     await connection.query(
       `
       UPDATE bills_master
-      SET patient_code = ?,
+      SET uhid = ?,
           appointment_id = ?,
           opd_visit_id = ?,
           ipd_admission_id = ?,
@@ -1622,11 +1622,11 @@ app.get("/api/dashboard", async (_req, res) => {
   try {
     const today = todayIsoIst();
     const appointmentsHasPatientId = await hasColumn("appointments", "patient_id");
-    const appointmentsHasPatientCode = await hasColumn("appointments", "patient_code");
+    const appointmentsHasPatientCode = await hasColumn("appointments", "uhid");
     const appointmentsHasPatientName = await hasColumn("appointments", "patient_name");
     const appointmentsHasLocation = await hasColumn("appointments", "location");
     const joinClause = appointmentsHasPatientCode
-      ? "LEFT JOIN patients p ON p.patient_code = a.patient_code"
+      ? "LEFT JOIN patients p ON p.uhid = a.uhid"
       : appointmentsHasPatientId
       ? "LEFT JOIN patients p ON p.id = a.patient_id"
       : "";
@@ -1644,7 +1644,7 @@ app.get("/api/dashboard", async (_req, res) => {
       query(`SELECT COUNT(*) AS count FROM appointments WHERE appointment_date = ?`, [today]),
       query(`SELECT COUNT(*) AS count FROM appointments WHERE status = 'Pending' AND appointment_date = ?`, [today]),
       query(`
-        SELECT id, patient_code, name, age, gender, mobile, location, status, registered_date, initials
+        SELECT id, uhid, name, age, gender, mobile, location, status, registered_date, initials
         FROM patients
         ORDER BY registered_date DESC
         LIMIT 5

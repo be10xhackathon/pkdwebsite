@@ -10,10 +10,7 @@ This app is ready for custom domain deployment on Vercel.
    - Framework: `Vite`
    - Build command: `npm run build`
    - Output directory: `dist`
-4. Add required environment variables in Vercel:
-   - `VITE_SUPABASE_URL`
-   - `VITE_SUPABASE_PUBLISHABLE_KEY`
-5. Deploy.
+4. Deploy.
 
 ## 2. Add your custom domain in Vercel
 

@@ -247,10 +247,25 @@ const Doctors = () => {
     deleteMutation.mutate(doctor.id);
   };
 
-  const filtered = doctors.filter((d) => {
-    const q = search.toLowerCase();
-    return d.name.toLowerCase().includes(q) || d.specialty.toLowerCase().includes(q) || d.department.toLowerCase().includes(q);
-  });
+  const filtered = useMemo(
+    () =>
+      doctors
+        .filter((d) => {
+          const q = search.toLowerCase();
+          return (
+            d.name.toLowerCase().includes(q) ||
+            d.specialty.toLowerCase().includes(q) ||
+            d.department.toLowerCase().includes(q)
+          );
+        })
+        .sort((a, b) =>
+          String(a.id || "").localeCompare(String(b.id || ""), undefined, {
+            numeric: true,
+            sensitivity: "base",
+          })
+        ),
+    [doctors, search]
+  );
 
   const patientsByDoctor = useMemo(() => {
     const map = new Map<string, Set<string>>();

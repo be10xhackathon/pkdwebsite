@@ -32,7 +32,7 @@ function ensure_ehr_schema(PDO $pdo): void {
     "CREATE TABLE IF NOT EXISTS ehr_encounters (
       encounter_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
       encounter_no VARCHAR(40) NOT NULL,
-      patient_code VARCHAR(64) NOT NULL,
+      uhid VARCHAR(64) NOT NULL,
       encounter_type VARCHAR(20) NOT NULL DEFAULT 'OPD',
       encounter_date DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       doctor_name VARCHAR(191) NULL,
@@ -46,7 +46,7 @@ function ensure_ehr_schema(PDO $pdo): void {
       updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
       PRIMARY KEY (encounter_id),
       UNIQUE KEY uq_ehr_encounter_no (encounter_no),
-      KEY idx_ehr_encounters_patient_code (patient_code),
+      KEY idx_ehr_encounters_uhid (uhid),
       KEY idx_ehr_encounters_date (encounter_date)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
   );
@@ -54,7 +54,7 @@ function ensure_ehr_schema(PDO $pdo): void {
   $pdo->exec(
     "CREATE TABLE IF NOT EXISTS ehr_vitals (
       vital_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-      patient_code VARCHAR(64) NOT NULL,
+      uhid VARCHAR(64) NOT NULL,
       encounter_id BIGINT UNSIGNED NULL,
       recorded_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       temperature DECIMAL(5,2) NULL,
@@ -70,7 +70,7 @@ function ensure_ehr_schema(PDO $pdo): void {
       recorded_by VARCHAR(120) NULL,
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (vital_id),
-      KEY idx_ehr_vitals_patient_code (patient_code),
+      KEY idx_ehr_vitals_uhid (uhid),
       KEY idx_ehr_vitals_encounter_id (encounter_id),
       KEY idx_ehr_vitals_recorded_at (recorded_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
@@ -79,7 +79,7 @@ function ensure_ehr_schema(PDO $pdo): void {
   $pdo->exec(
     "CREATE TABLE IF NOT EXISTS ehr_diagnoses (
       diagnosis_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-      patient_code VARCHAR(64) NOT NULL,
+      uhid VARCHAR(64) NOT NULL,
       encounter_id BIGINT UNSIGNED NULL,
       icd_code VARCHAR(40) NULL,
       diagnosis_text TEXT NOT NULL,
@@ -89,7 +89,7 @@ function ensure_ehr_schema(PDO $pdo): void {
       noted_by VARCHAR(120) NULL,
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (diagnosis_id),
-      KEY idx_ehr_diagnoses_patient_code (patient_code),
+      KEY idx_ehr_diagnoses_uhid (uhid),
       KEY idx_ehr_diagnoses_encounter_id (encounter_id),
       KEY idx_ehr_diagnoses_noted_at (noted_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
@@ -99,7 +99,7 @@ function ensure_ehr_schema(PDO $pdo): void {
   $pdo->exec(
     "CREATE TABLE IF NOT EXISTS ehr_diagnosis (
       diagnosis_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-      patient_code VARCHAR(64) NOT NULL,
+      uhid VARCHAR(64) NOT NULL,
       encounter_id BIGINT UNSIGNED NULL,
       icd_code VARCHAR(40) NULL,
       diagnosis_text TEXT NOT NULL,
@@ -109,7 +109,7 @@ function ensure_ehr_schema(PDO $pdo): void {
       noted_by VARCHAR(120) NULL,
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (diagnosis_id),
-      KEY idx_ehr_diagnosis_patient_code (patient_code),
+      KEY idx_ehr_diagnosis_uhid (uhid),
       KEY idx_ehr_diagnosis_encounter_id (encounter_id),
       KEY idx_ehr_diagnosis_noted_at (noted_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
@@ -118,7 +118,7 @@ function ensure_ehr_schema(PDO $pdo): void {
   $pdo->exec(
     "CREATE TABLE IF NOT EXISTS ehr_medications (
       medication_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-      patient_code VARCHAR(64) NOT NULL,
+      uhid VARCHAR(64) NOT NULL,
       encounter_id BIGINT UNSIGNED NULL,
       medication_name VARCHAR(191) NOT NULL,
       dosage VARCHAR(100) NULL,
@@ -132,7 +132,7 @@ function ensure_ehr_schema(PDO $pdo): void {
       prescribed_by VARCHAR(120) NULL,
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (medication_id),
-      KEY idx_ehr_medications_patient_code (patient_code),
+      KEY idx_ehr_medications_uhid (uhid),
       KEY idx_ehr_medications_encounter_id (encounter_id),
       KEY idx_ehr_medications_status (status)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
@@ -142,7 +142,7 @@ function ensure_ehr_schema(PDO $pdo): void {
   $pdo->exec(
     "CREATE TABLE IF NOT EXISTS ehr_medication (
       medication_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-      patient_code VARCHAR(64) NOT NULL,
+      uhid VARCHAR(64) NOT NULL,
       encounter_id BIGINT UNSIGNED NULL,
       medication_name VARCHAR(191) NOT NULL,
       dosage VARCHAR(100) NULL,
@@ -156,7 +156,7 @@ function ensure_ehr_schema(PDO $pdo): void {
       prescribed_by VARCHAR(120) NULL,
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (medication_id),
-      KEY idx_ehr_medication_patient_code (patient_code),
+      KEY idx_ehr_medication_uhid (uhid),
       KEY idx_ehr_medication_encounter_id (encounter_id),
       KEY idx_ehr_medication_status (status)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
@@ -165,7 +165,7 @@ function ensure_ehr_schema(PDO $pdo): void {
   $pdo->exec(
     "CREATE TABLE IF NOT EXISTS ehr_allergies (
       allergy_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-      patient_code VARCHAR(64) NOT NULL,
+      uhid VARCHAR(64) NOT NULL,
       allergen VARCHAR(191) NOT NULL,
       reaction_text VARCHAR(191) NULL,
       severity VARCHAR(20) NOT NULL DEFAULT 'Mild',
@@ -174,7 +174,7 @@ function ensure_ehr_schema(PDO $pdo): void {
       recorded_by VARCHAR(120) NULL,
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (allergy_id),
-      KEY idx_ehr_allergies_patient_code (patient_code),
+      KEY idx_ehr_allergies_uhid (uhid),
       KEY idx_ehr_allergies_status (status)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
   );
@@ -182,7 +182,7 @@ function ensure_ehr_schema(PDO $pdo): void {
   $pdo->exec(
     "CREATE TABLE IF NOT EXISTS ehr_clinical_notes (
       note_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-      patient_code VARCHAR(64) NOT NULL,
+      uhid VARCHAR(64) NOT NULL,
       encounter_id BIGINT UNSIGNED NULL,
       note_type VARCHAR(40) NOT NULL DEFAULT 'Progress',
       note_text TEXT NOT NULL,
@@ -190,7 +190,7 @@ function ensure_ehr_schema(PDO $pdo): void {
       noted_by VARCHAR(120) NULL,
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (note_id),
-      KEY idx_ehr_notes_patient_code (patient_code),
+      KEY idx_ehr_notes_uhid (uhid),
       KEY idx_ehr_notes_encounter_id (encounter_id),
       KEY idx_ehr_notes_noted_at (noted_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
@@ -199,7 +199,7 @@ function ensure_ehr_schema(PDO $pdo): void {
   $pdo->exec(
     "CREATE TABLE IF NOT EXISTS ehr_documents (
       document_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-      patient_code VARCHAR(64) NOT NULL,
+      uhid VARCHAR(64) NOT NULL,
       encounter_id BIGINT UNSIGNED NULL,
       title VARCHAR(191) NOT NULL,
       doc_type VARCHAR(60) NOT NULL DEFAULT 'General',
@@ -209,7 +209,7 @@ function ensure_ehr_schema(PDO $pdo): void {
       uploaded_by VARCHAR(120) NULL,
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (document_id),
-      KEY idx_ehr_documents_patient_code (patient_code),
+      KEY idx_ehr_documents_uhid (uhid),
       KEY idx_ehr_documents_encounter_id (encounter_id),
       KEY idx_ehr_documents_uploaded_at (uploaded_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
@@ -246,8 +246,8 @@ function next_encounter_no(PDO $pdo): string {
 
 function patient_exists(PDO $pdo, string $patientCode): bool {
   if (!table_exists($pdo, "patients")) return false;
-  $stmt = $pdo->prepare("SELECT COUNT(*) AS c FROM patients WHERE patient_code = :patient_code");
-  $stmt->execute([":patient_code" => $patientCode]);
+  $stmt = $pdo->prepare("SELECT COUNT(*) AS c FROM patients WHERE uhid = :uhid");
+  $stmt->execute([":uhid" => $patientCode]);
   $row = $stmt->fetch(PDO::FETCH_ASSOC);
   return ((int)($row["c"] ?? 0)) > 0;
 }
@@ -283,20 +283,20 @@ try {
 
 if ($method === "GET") {
   try {
-    $patientCode = isset($_GET["patient_code"]) ? trim((string)$_GET["patient_code"]) : "";
+    $patientCode = isset($_GET["uhid"]) ? trim((string)$_GET["uhid"]) : "";
     if ($patientCode === "") {
       http_response_code(400);
-      echo json_encode(["message" => "Missing patient_code"]);
+      echo json_encode(["message" => "Missing uhid"]);
       exit;
     }
 
     $patientStmt = $pdo->prepare(
-      "SELECT patient_code, name, age, gender, mobile, address, location
+      "SELECT uhid, name, age, gender, mobile, address, location
        FROM patients
-       WHERE patient_code = :patient_code
+       WHERE uhid = :uhid
        LIMIT 1"
     );
-    $patientStmt->execute([":patient_code" => $patientCode]);
+    $patientStmt->execute([":uhid" => $patientCode]);
     $patient = $patientStmt->fetch(PDO::FETCH_ASSOC);
     if (!$patient) {
       http_response_code(404);
@@ -306,61 +306,61 @@ if ($method === "GET") {
 
     $encounters = $pdo->prepare(
       "SELECT * FROM ehr_encounters
-       WHERE patient_code = :patient_code
+       WHERE uhid = :uhid
        ORDER BY encounter_date DESC, encounter_id DESC
        LIMIT 200"
     );
-    $encounters->execute([":patient_code" => $patientCode]);
+    $encounters->execute([":uhid" => $patientCode]);
 
     $vitals = $pdo->prepare(
       "SELECT * FROM ehr_vitals
-       WHERE patient_code = :patient_code
+       WHERE uhid = :uhid
        ORDER BY recorded_at DESC, vital_id DESC
        LIMIT 200"
     );
-    $vitals->execute([":patient_code" => $patientCode]);
+    $vitals->execute([":uhid" => $patientCode]);
 
     $diagnosisTable = diagnosis_table_name($pdo);
     $diagnoses = $pdo->prepare(
       "SELECT * FROM {$diagnosisTable}
-       WHERE patient_code = :patient_code
+       WHERE uhid = :uhid
        ORDER BY noted_at DESC, diagnosis_id DESC
        LIMIT 200"
     );
-    $diagnoses->execute([":patient_code" => $patientCode]);
+    $diagnoses->execute([":uhid" => $patientCode]);
 
     $medicationTable = medication_table_name($pdo);
     $medications = $pdo->prepare(
       "SELECT * FROM {$medicationTable}
-       WHERE patient_code = :patient_code
+       WHERE uhid = :uhid
        ORDER BY medication_id DESC
        LIMIT 200"
     );
-    $medications->execute([":patient_code" => $patientCode]);
+    $medications->execute([":uhid" => $patientCode]);
 
     $allergies = $pdo->prepare(
       "SELECT * FROM ehr_allergies
-       WHERE patient_code = :patient_code
+       WHERE uhid = :uhid
        ORDER BY allergy_id DESC
        LIMIT 200"
     );
-    $allergies->execute([":patient_code" => $patientCode]);
+    $allergies->execute([":uhid" => $patientCode]);
 
     $notes = $pdo->prepare(
       "SELECT * FROM ehr_clinical_notes
-       WHERE patient_code = :patient_code
+       WHERE uhid = :uhid
        ORDER BY noted_at DESC, note_id DESC
        LIMIT 200"
     );
-    $notes->execute([":patient_code" => $patientCode]);
+    $notes->execute([":uhid" => $patientCode]);
 
     $documents = $pdo->prepare(
       "SELECT * FROM ehr_documents
-       WHERE patient_code = :patient_code
+       WHERE uhid = :uhid
        ORDER BY uploaded_at DESC, document_id DESC
        LIMIT 200"
     );
-    $documents->execute([":patient_code" => $patientCode]);
+    $documents->execute([":uhid" => $patientCode]);
 
     echo json_encode([
       "patient" => $patient,
@@ -383,7 +383,7 @@ if ($method === "GET") {
 if ($method === "POST") {
   $body = read_json_body();
   $action = isset($body["action"]) ? trim((string)$body["action"]) : "";
-  $patientCode = isset($body["patient_code"]) ? trim((string)$body["patient_code"]) : "";
+  $patientCode = isset($body["uhid"]) ? trim((string)$body["uhid"]) : "";
   $performedBy = text_or_null($body["performed_by"] ?? null) ?? "admin";
 
   if ($action === "") {
@@ -393,12 +393,12 @@ if ($method === "POST") {
   }
   if ($patientCode === "") {
     http_response_code(400);
-    echo json_encode(["message" => "Missing patient_code"]);
+    echo json_encode(["message" => "Missing uhid"]);
     exit;
   }
   if (!patient_exists($pdo, $patientCode)) {
     http_response_code(400);
-    echo json_encode(["message" => "Patient code not found in Patients table."]);
+    echo json_encode(["message" => "UHID not found in Patients table."]);
     exit;
   }
 
@@ -407,13 +407,13 @@ if ($method === "POST") {
       $encounterNo = next_encounter_no($pdo);
       $stmt = $pdo->prepare(
         "INSERT INTO ehr_encounters
-          (encounter_no, patient_code, encounter_type, encounter_date, doctor_name, chief_complaint, diagnosis, treatment_plan, status, created_by, updated_by)
+          (encounter_no, uhid, encounter_type, encounter_date, doctor_name, chief_complaint, diagnosis, treatment_plan, status, created_by, updated_by)
          VALUES
-          (:encounter_no, :patient_code, :encounter_type, :encounter_date, :doctor_name, :chief_complaint, :diagnosis, :treatment_plan, :status, :created_by, :updated_by)"
+          (:encounter_no, :uhid, :encounter_type, :encounter_date, :doctor_name, :chief_complaint, :diagnosis, :treatment_plan, :status, :created_by, :updated_by)"
       );
       $stmt->execute([
         ":encounter_no" => $encounterNo,
-        ":patient_code" => $patientCode,
+        ":uhid" => $patientCode,
         ":encounter_type" => text_or_null($body["encounter_type"] ?? null) ?? "OPD",
         ":encounter_date" => text_or_null($body["encounter_date"] ?? null) ?? date("Y-m-d H:i:s"),
         ":doctor_name" => text_or_null($body["doctor_name"] ?? null),
@@ -436,12 +436,12 @@ if ($method === "POST") {
 
       $stmt = $pdo->prepare(
         "INSERT INTO ehr_vitals
-          (patient_code, encounter_id, recorded_at, temperature, pulse, respiratory_rate, systolic_bp, diastolic_bp, spo2, weight_kg, height_cm, bmi, notes, recorded_by)
+          (uhid, encounter_id, recorded_at, temperature, pulse, respiratory_rate, systolic_bp, diastolic_bp, spo2, weight_kg, height_cm, bmi, notes, recorded_by)
          VALUES
-          (:patient_code, :encounter_id, :recorded_at, :temperature, :pulse, :respiratory_rate, :systolic_bp, :diastolic_bp, :spo2, :weight_kg, :height_cm, :bmi, :notes, :recorded_by)"
+          (:uhid, :encounter_id, :recorded_at, :temperature, :pulse, :respiratory_rate, :systolic_bp, :diastolic_bp, :spo2, :weight_kg, :height_cm, :bmi, :notes, :recorded_by)"
       );
       $stmt->execute([
-        ":patient_code" => $patientCode,
+        ":uhid" => $patientCode,
         ":encounter_id" => $encounterId,
         ":recorded_at" => text_or_null($body["recorded_at"] ?? null) ?? date("Y-m-d H:i:s"),
         ":temperature" => number_or_null($body["temperature"] ?? null),
@@ -464,12 +464,12 @@ if ($method === "POST") {
       $diagnosisTable = diagnosis_table_name($pdo);
       $stmt = $pdo->prepare(
         "INSERT INTO {$diagnosisTable}
-          (patient_code, encounter_id, icd_code, diagnosis_text, diagnosis_type, is_primary, noted_at, noted_by)
+          (uhid, encounter_id, icd_code, diagnosis_text, diagnosis_type, is_primary, noted_at, noted_by)
          VALUES
-          (:patient_code, :encounter_id, :icd_code, :diagnosis_text, :diagnosis_type, :is_primary, :noted_at, :noted_by)"
+          (:uhid, :encounter_id, :icd_code, :diagnosis_text, :diagnosis_type, :is_primary, :noted_at, :noted_by)"
       );
       $stmt->execute([
-        ":patient_code" => $patientCode,
+        ":uhid" => $patientCode,
         ":encounter_id" => isset($body["encounter_id"]) && $body["encounter_id"] !== "" ? (int)$body["encounter_id"] : null,
         ":icd_code" => text_or_null($body["icd_code"] ?? null),
         ":diagnosis_text" => text_or_null($body["diagnosis_text"] ?? null) ?? "",
@@ -486,12 +486,12 @@ if ($method === "POST") {
       $medicationTable = medication_table_name($pdo);
       $stmt = $pdo->prepare(
         "INSERT INTO {$medicationTable}
-          (patient_code, encounter_id, medication_name, dosage, frequency, duration, route, start_date, end_date, instructions, status, prescribed_by)
+          (uhid, encounter_id, medication_name, dosage, frequency, duration, route, start_date, end_date, instructions, status, prescribed_by)
          VALUES
-          (:patient_code, :encounter_id, :medication_name, :dosage, :frequency, :duration, :route, :start_date, :end_date, :instructions, :status, :prescribed_by)"
+          (:uhid, :encounter_id, :medication_name, :dosage, :frequency, :duration, :route, :start_date, :end_date, :instructions, :status, :prescribed_by)"
       );
       $stmt->execute([
-        ":patient_code" => $patientCode,
+        ":uhid" => $patientCode,
         ":encounter_id" => isset($body["encounter_id"]) && $body["encounter_id"] !== "" ? (int)$body["encounter_id"] : null,
         ":medication_name" => text_or_null($body["medication_name"] ?? null) ?? "",
         ":dosage" => text_or_null($body["dosage"] ?? null),
@@ -511,12 +511,12 @@ if ($method === "POST") {
     if ($action === "create_allergy") {
       $stmt = $pdo->prepare(
         "INSERT INTO ehr_allergies
-          (patient_code, allergen, reaction_text, severity, status, recorded_at, recorded_by)
+          (uhid, allergen, reaction_text, severity, status, recorded_at, recorded_by)
          VALUES
-          (:patient_code, :allergen, :reaction_text, :severity, :status, :recorded_at, :recorded_by)"
+          (:uhid, :allergen, :reaction_text, :severity, :status, :recorded_at, :recorded_by)"
       );
       $stmt->execute([
-        ":patient_code" => $patientCode,
+        ":uhid" => $patientCode,
         ":allergen" => text_or_null($body["allergen"] ?? null) ?? "",
         ":reaction_text" => text_or_null($body["reaction_text"] ?? null),
         ":severity" => text_or_null($body["severity"] ?? null) ?? "Mild",
@@ -531,12 +531,12 @@ if ($method === "POST") {
     if ($action === "create_note") {
       $stmt = $pdo->prepare(
         "INSERT INTO ehr_clinical_notes
-          (patient_code, encounter_id, note_type, note_text, noted_at, noted_by)
+          (uhid, encounter_id, note_type, note_text, noted_at, noted_by)
          VALUES
-          (:patient_code, :encounter_id, :note_type, :note_text, :noted_at, :noted_by)"
+          (:uhid, :encounter_id, :note_type, :note_text, :noted_at, :noted_by)"
       );
       $stmt->execute([
-        ":patient_code" => $patientCode,
+        ":uhid" => $patientCode,
         ":encounter_id" => isset($body["encounter_id"]) && $body["encounter_id"] !== "" ? (int)$body["encounter_id"] : null,
         ":note_type" => text_or_null($body["note_type"] ?? null) ?? "Progress",
         ":note_text" => text_or_null($body["note_text"] ?? null) ?? "",
@@ -550,12 +550,12 @@ if ($method === "POST") {
     if ($action === "create_document") {
       $stmt = $pdo->prepare(
         "INSERT INTO ehr_documents
-          (patient_code, encounter_id, title, doc_type, file_name, file_url, uploaded_at, uploaded_by)
+          (uhid, encounter_id, title, doc_type, file_name, file_url, uploaded_at, uploaded_by)
          VALUES
-          (:patient_code, :encounter_id, :title, :doc_type, :file_name, :file_url, :uploaded_at, :uploaded_by)"
+          (:uhid, :encounter_id, :title, :doc_type, :file_name, :file_url, :uploaded_at, :uploaded_by)"
       );
       $stmt->execute([
-        ":patient_code" => $patientCode,
+        ":uhid" => $patientCode,
         ":encounter_id" => isset($body["encounter_id"]) && $body["encounter_id"] !== "" ? (int)$body["encounter_id"] : null,
         ":title" => text_or_null($body["title"] ?? null) ?? "",
         ":doc_type" => text_or_null($body["doc_type"] ?? null) ?? "General",
@@ -577,7 +577,7 @@ if ($method === "POST") {
       }
 
       $find = $pdo->prepare(
-        "SELECT document_id, patient_code, file_url
+        "SELECT document_id, uhid, file_url
          FROM ehr_documents
          WHERE document_id = :document_id
          LIMIT 1"
@@ -589,7 +589,7 @@ if ($method === "POST") {
         echo json_encode(["message" => "Document not found"]);
         exit;
       }
-      $rowPatientCode = trim((string)($row["patient_code"] ?? ""));
+      $rowPatientCode = trim((string)($row["uhid"] ?? ""));
       if ($rowPatientCode !== $patientCode) {
         http_response_code(400);
         echo json_encode(["message" => "Document does not belong to selected patient"]);
