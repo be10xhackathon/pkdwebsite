@@ -37,6 +37,11 @@ type Encounter = {
   status?: string;
 };
 
+type DoctorOption = {
+  id: number;
+  name: string;
+};
+
 type EHRChart = {
   patient: PatientLite | null;
   encounters: Encounter[];
@@ -49,6 +54,16 @@ type EHRChart = {
 };
 
 const EHR_UPLOAD_PATH = "/public_html/pkdnursing/uploads/ehr/";
+
+const getCurrentDateTimeLocal = () => {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  const hh = String(now.getHours()).padStart(2, "0");
+  const mm = String(now.getMinutes()).padStart(2, "0");
+  return `${y}-${m}-${d}T${hh}:${mm}`;
+};
 
 const emptyChart: EHRChart = {
   patient: null,
@@ -65,14 +80,15 @@ const EhrEmr = () => {
   const { toast } = useToast();
   const [loading, setLoading] = useState(false);
   const [patients, setPatients] = useState<PatientLite[]>([]);
+  const [doctors, setDoctors] = useState<DoctorOption[]>([]);
   const [patientLookup, setPatientLookup] = useState("");
   const [selectedPatientCode, setSelectedPatientCode] = useState("");
   const [chart, setChart] = useState<EHRChart>(emptyChart);
   const [selectedEncounterId, setSelectedEncounterId] = useState<string>("");
 
   const [encounterForm, setEncounterForm] = useState({
-    encounter_type: "OPD",
-    encounter_date: "",
+    encounter_type: "IPD",
+    encounter_date: getCurrentDateTimeLocal(),
     doctor_name: "",
     chief_complaint: "",
     diagnosis: "",
@@ -180,6 +196,25 @@ const EhrEmr = () => {
     }
   };
 
+  const loadDoctors = async () => {
+    try {
+      const rows = await apiGet<Array<{ id?: number | string; name?: string }>>("/doctors");
+      const sorted = (Array.isArray(rows) ? rows : [])
+        .map((r) => ({
+          id: Number(r?.id ?? 0),
+          name: String(r?.name ?? "").trim(),
+        }))
+        .filter((r) => r.name.length > 0)
+        .sort((a, b) => a.id - b.id);
+      setDoctors(sorted);
+      if (!encounterForm.doctor_name && sorted.length > 0) {
+        setEncounterForm((prev) => ({ ...prev, doctor_name: sorted[0].name }));
+      }
+    } catch {
+      setDoctors([]);
+    }
+  };
+
   const loadChart = async (patientCode: string) => {
     if (!patientCode) {
       setChart(emptyChart);
@@ -212,6 +247,7 @@ const EhrEmr = () => {
 
   useEffect(() => {
     void loadPatients();
+    void loadDoctors();
   }, []);
 
   useEffect(() => {
@@ -232,6 +268,7 @@ const EhrEmr = () => {
       await apiPost("/ehr", {
         action,
         uhid: resolvedCode,
+        patient_code: resolvedCode,
         encounter_id: selectedEncounterId ? Number(selectedEncounterId) : null,
         performed_by: loggedInUser,
         ...payload,
@@ -261,6 +298,7 @@ const EhrEmr = () => {
     const uploadUrl = `${baseUrl}api/ehr-upload.php`;
     const formData = new FormData();
     formData.append("uhid", resolvedCode);
+    formData.append("patient_code", resolvedCode);
     if (selectedEncounterId) formData.append("encounter_id", selectedEncounterId);
     formData.append("title", docForm.title || fileToUpload.name);
     formData.append("doc_type", docForm.doc_type || "General");
@@ -308,6 +346,7 @@ const EhrEmr = () => {
       await apiPost("/ehr", {
         action: "delete_document",
         uhid: resolvedCode,
+        patient_code: resolvedCode,
         document_id: documentId,
         performed_by: loggedInUser,
       });
@@ -451,7 +490,18 @@ const EhrEmr = () => {
                         </div>
                         <div className="space-y-1 md:col-span-2">
                           <Label>Doctor</Label>
-                          <Input value={encounterForm.doctor_name} onChange={(e) => setEncounterForm((p) => ({ ...p, doctor_name: e.target.value }))} />
+                          <select
+                            className="w-full rounded-md border px-3 py-2 text-sm bg-background"
+                            value={encounterForm.doctor_name}
+                            onChange={(e) => setEncounterForm((p) => ({ ...p, doctor_name: e.target.value }))}
+                          >
+                            <option value="">Select doctor</option>
+                            {doctors.map((doc) => (
+                              <option key={`${doc.id}-${doc.name}`} value={doc.name}>
+                                {doc.name}
+                              </option>
+                            ))}
+                          </select>
                         </div>
                         <div className="space-y-1 md:col-span-2">
                           <Label>Chief Complaint</Label>
@@ -486,7 +536,7 @@ const EhrEmr = () => {
                       </Button>
                       <div className="rounded-md border p-3">
                         <div className="mb-2 flex items-center justify-between">
-                          <p className="text-sm font-medium">ehr_encounters (DB)</p>
+                          <p className="text-sm font-medium">ehr_encounters</p>
                           <Button
                             variant="outline"
                             size="sm"
@@ -569,7 +619,7 @@ const EhrEmr = () => {
                       <Button onClick={() => void submitAction("create_vital", vitalsForm, "Vitals saved.")}>Save Vitals</Button>
                       <div className="rounded-md border p-3">
                         <div className="mb-2 flex items-center justify-between">
-                          <p className="text-sm font-medium">ehr_vitals (DB)</p>
+                          <p className="text-sm font-medium">ehr_vitals</p>
                           <Button
                             variant="outline"
                             size="sm"
@@ -649,7 +699,7 @@ const EhrEmr = () => {
                       <Button onClick={() => void submitAction("create_diagnosis", diagnosisForm, "Diagnosis saved.")}>Save Diagnosis</Button>
                       <div className="rounded-md border p-3">
                         <div className="mb-2 flex items-center justify-between">
-                          <p className="text-sm font-medium">ehr_diagnosis (DB)</p>
+                          <p className="text-sm font-medium">ehr_diagnosis</p>
                           <Button
                             variant="outline"
                             size="sm"
@@ -718,7 +768,7 @@ const EhrEmr = () => {
                       <Button onClick={() => void submitAction("create_medication", medForm, "Medication saved.")}>Save Medication</Button>
                       <div className="rounded-md border p-3">
                         <div className="mb-2 flex items-center justify-between">
-                          <p className="text-sm font-medium">ehr_medication (DB)</p>
+                          <p className="text-sm font-medium">ehr_medication</p>
                           <Button
                             variant="outline"
                             size="sm"
@@ -789,7 +839,7 @@ const EhrEmr = () => {
                       <Button onClick={() => void submitAction("create_allergy", allergyForm, "Allergy saved.")}>Save Allergy</Button>
                       <div className="rounded-md border p-3">
                         <div className="mb-2 flex items-center justify-between">
-                          <p className="text-sm font-medium">ehr_allergies (DB)</p>
+                          <p className="text-sm font-medium">ehr_allergies</p>
                           <Button
                             variant="outline"
                             size="sm"
@@ -850,7 +900,7 @@ const EhrEmr = () => {
                       <Button onClick={() => void submitAction("create_note", noteForm, "Clinical note saved.")}>Save Note</Button>
                       <div className="rounded-md border p-3">
                         <div className="mb-2 flex items-center justify-between">
-                          <p className="text-sm font-medium">ehr_clinical_notes (DB)</p>
+                          <p className="text-sm font-medium">ehr_clinical_notes</p>
                           <Button
                             variant="outline"
                             size="sm"
@@ -933,7 +983,6 @@ const EhrEmr = () => {
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
-                        <Button onClick={() => void submitAction("create_document", docForm, "Document metadata saved.")}>Save Document Metadata</Button>
                         <Button variant="secondary" onClick={() => void uploadDocument()}>
                           Upload & Save Document
                         </Button>

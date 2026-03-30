@@ -8,7 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter, DialogClose } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Search, Plus, Stethoscope, Clock3, UserRound, Pencil, IndianRupee, Trash2 } from "lucide-react";
+import { Search, Plus, Stethoscope, Clock3, UserRound, Pencil, IndianRupee, Trash2, BedDouble } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -49,13 +49,31 @@ interface OPDVisit {
   patient_name: string;
   age: number;
   gender: string;
+  mobile?: string;
   doctor_name: string;
+  visit_type?: "Consultation" | "Dressing" | "Report Review" | string;
   location: string;
   visit_date: string;
   visit_time: string;
   token_no: string;
   status: "Waiting" | "In Consultation" | "Completed";
   payment_status?: string;
+}
+
+interface BillRowLite {
+  bill_id: number;
+  bill_date?: string;
+  opd_visit_id?: string | null;
+  opd_id?: string | null;
+}
+interface IPDAdmissionLookup {
+  uhid?: string;
+  admission_date?: string;
+}
+interface PromoteBillResponse {
+  ok?: boolean;
+  updated?: boolean;
+  reason?: string;
 }
 
 const todayIso = () => todayISOInIST();
@@ -67,6 +85,7 @@ const emptyForm = {
   age: "",
   gender: "Male",
   doctor_name: "",
+  visit_type: "Consultation",
   location: "General Medicine",
   visit_date: todayIso(),
   visit_time: "",
@@ -78,6 +97,10 @@ const normalizeDate = (value?: string) => {
   if (!value) return todayIso();
   const match = String(value).match(/^\d{4}-\d{2}-\d{2}/);
   return match ? match[0] : todayIso();
+};
+const toDateOnly = (value?: string) => {
+  const match = String(value || "").match(/^(\d{4}-\d{2}-\d{2})/);
+  return match?.[1] || "";
 };
 
 const currentTimeInput = () => {
@@ -105,9 +128,14 @@ const normalizeTimeInput = (value?: string) => {
   return "";
 };
 
-const nextTokenFromVisits = (visits: OPDVisit[], visitDate: string) => {
+const nextTokenFromVisits = (visits: OPDVisit[], visitDate: string, doctorName?: string) => {
+  const doctorKey = String(doctorName || "").trim().toLowerCase();
   const numericTokens = visits
     .filter((v) => normalizeDate(v.visit_date) === visitDate)
+    .filter((v) => {
+      if (!doctorKey) return true;
+      return String(v.doctor_name || "").trim().toLowerCase() === doctorKey;
+    })
     .map((v) => Number.parseInt(String(v.token_no || "").trim(), 10))
     .filter((n) => Number.isFinite(n) && n > 0);
   const maxNo = numericTokens.length > 0 ? Math.max(...numericTokens) : 0;
@@ -135,6 +163,29 @@ const paymentStatusColor = (status?: string) => {
   return "bg-slate-100 text-slate-800 dark:bg-slate-900/30 dark:text-slate-300";
 };
 
+const getVisitMobile = (visit: OPDVisit, patients: PatientLite[]) => {
+  const byRow = String((visit as any).mobile || "").trim();
+  if (byRow) return byRow;
+  const code = String(visit.uhid || "").trim().toLowerCase();
+  const pid = String(visit.patient_id || "").trim().toLowerCase();
+  const name = String(visit.patient_name || "").trim().toLowerCase();
+  const patient = patients.find((p) => {
+    const pCode = String(p.patientCode || "").trim().toLowerCase();
+    const pId = String(p.patientId || "").trim().toLowerCase();
+    const pName = String(p.name || "").trim().toLowerCase();
+    return (code && pCode === code) || (pid && pId === pid) || (name && pName === name);
+  });
+  return String(patient?.mobile || "").trim() || "—";
+};
+const formatAgeGender = (age?: number, gender?: string) => {
+  const safeAge = Number(age || 0);
+  const safeGender = String(gender || "").trim();
+  if (safeAge > 0 && safeGender) return `${safeAge}/${safeGender}`;
+  if (safeAge > 0) return `${safeAge}/—`;
+  if (safeGender) return `—/${safeGender}`;
+  return "—";
+};
+
 const OPD = () => {
   const navigate = useNavigate();
   const location = useLocation();
@@ -142,6 +193,7 @@ const OPD = () => {
   const [doctors, setDoctors] = useState<DoctorLite[]>([]);
   const [doctorOptions, setDoctorOptions] = useState<string[]>([]);
   const [visits, setVisits] = useState<OPDVisit[]>([]);
+  const [ipdPatientCodesToday, setIpdPatientCodesToday] = useState<Set<string>>(new Set());
   const [loadingVisits, setLoadingVisits] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [search, setSearch] = useState("");
@@ -152,23 +204,90 @@ const OPD = () => {
   const [form, setForm] = useState(emptyForm);
   const submitButtonRef = useRef<HTMLButtonElement | null>(null);
   const launchPrefillHandledRef = useRef(false);
+  const visitTypeOptions = ["Consultation", "Dressing", "Report Review"] as const;
 
   const patientOptions = useMemo(
     () => patients.filter((p) => p.patientCode && p.name).sort((a, b) => a.name.localeCompare(b.name)),
     [patients]
   );
 
-  const filtered = visits.filter((v) => {
+  const filtered = useMemo(() => {
     const q = search.toLowerCase();
-    return (
-      v.uhid.toLowerCase().includes(q) ||
-      v.patient_name.toLowerCase().includes(q) ||
-      v.doctor_name.toLowerCase().includes(q) ||
-      v.location.toLowerCase().includes(q) ||
-      v.token_no.toLowerCase().includes(q) ||
-      v.status.toLowerCase().includes(q)
-    );
-  });
+    const doctorIdByName = new Map<string, number>();
+    for (const d of doctors) {
+      const key = String(d.name || "").trim().toLowerCase();
+      const num = Number.parseInt(String(d.id || "").trim(), 10);
+      if (!key) continue;
+      doctorIdByName.set(key, Number.isFinite(num) ? num : Number.MAX_SAFE_INTEGER);
+    }
+
+    const toSortableDate = (value?: string) => {
+      const text = String(value || "").trim();
+      const m = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      return m ? `${m[1]}-${m[2]}-${m[3]}` : "0000-00-00";
+    };
+    const toSortableTime = (value?: string) => {
+      const text = String(value || "").trim();
+      const m24 = text.match(/^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/);
+      if (m24) return `${m24[1]}:${m24[2]}:${m24[3] || "00"}`;
+      const m12 = text.match(/^(\d{1,2}):([0-5]\d)\s*([AP]M)$/i);
+      if (m12) {
+        let h = Number(m12[1]);
+        const mm = m12[2];
+        const ap = m12[3].toUpperCase();
+        if (ap === "AM" && h === 12) h = 0;
+        if (ap === "PM" && h !== 12) h += 12;
+        return `${String(h).padStart(2, "0")}:${mm}:00`;
+      }
+      return "99:99:99";
+    };
+
+    return visits
+      .filter((v) => {
+        return (
+          v.uhid.toLowerCase().includes(q) ||
+          v.patient_name.toLowerCase().includes(q) ||
+          v.doctor_name.toLowerCase().includes(q) ||
+          String(v.visit_type || "").toLowerCase().includes(q) ||
+          v.location.toLowerCase().includes(q) ||
+          v.token_no.toLowerCase().includes(q) ||
+          v.status.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const dateCmp = toSortableDate(b.visit_date).localeCompare(toSortableDate(a.visit_date));
+        if (dateCmp !== 0) return dateCmp;
+
+        const aDoctor = doctorIdByName.get(String(a.doctor_name || "").trim().toLowerCase()) ?? Number.MAX_SAFE_INTEGER;
+        const bDoctor = doctorIdByName.get(String(b.doctor_name || "").trim().toLowerCase()) ?? Number.MAX_SAFE_INTEGER;
+        if (aDoctor !== bDoctor) return aDoctor - bDoctor;
+
+        const aToken = Number.parseInt(String(a.token_no || "").trim(), 10);
+        const bToken = Number.parseInt(String(b.token_no || "").trim(), 10);
+        const safeAToken = Number.isFinite(aToken) ? aToken : Number.MAX_SAFE_INTEGER;
+        const safeBToken = Number.isFinite(bToken) ? bToken : Number.MAX_SAFE_INTEGER;
+        if (safeAToken !== safeBToken) return safeAToken - safeBToken;
+
+        return toSortableTime(a.visit_time).localeCompare(toSortableTime(b.visit_time));
+      });
+  }, [visits, search, doctors]);
+  const getVisitAgeGender = (visit: OPDVisit) => {
+    const rowAge = Number(visit.age || 0);
+    const rowGender = String(visit.gender || "").trim();
+    if (rowAge > 0 && rowGender) return formatAgeGender(rowAge, rowGender);
+
+    const byPatient = patients.find((p) => {
+      const pCode = (p.patientCode || "").trim().toLowerCase();
+      const pId = (p.patientId || "").trim().toLowerCase();
+      const pName = (p.name || "").trim().toLowerCase();
+      const vCode = (visit.uhid || "").trim().toLowerCase();
+      const vId = (visit.patient_id || "").trim().toLowerCase();
+      const vName = (visit.patient_name || "").trim().toLowerCase();
+      return (pCode && pCode === vCode) || (pId && pId === vId) || (pName && pName === vName);
+    });
+
+    return formatAgeGender(byPatient?.age, byPatient?.gender || rowGender);
+  };
 
   const loadPatients = async () => {
     const rows = await apiGet<PatientApiRow[]>("/patients");
@@ -197,6 +316,9 @@ const OPD = () => {
           patient_id: v.patient_id || "",
           token_no: v.token_no || "",
           payment_status: (v as any).payment_status || "Unpaid",
+          visit_type: (visitTypeOptions as readonly string[]).includes(String((v as any).visit_type || ""))
+            ? String((v as any).visit_type)
+            : "Consultation",
         }))
       );
     } catch (error: any) {
@@ -234,18 +356,50 @@ const OPD = () => {
     setDoctorOptions(names);
   };
 
+  const loadIpdPatientCodesToday = async () => {
+    const raw = await apiGet<IPDAdmissionLookup[] | { rows?: IPDAdmissionLookup[] }>("/ipd-admissions?limit=1000");
+    const rows = Array.isArray(raw) ? raw : Array.isArray(raw?.rows) ? raw.rows : [];
+    const today = todayIso();
+    const uhidSet = new Set(
+      rows
+        .filter((row) => toDateOnly(row?.admission_date) === today)
+        .map((row) => String(row?.uhid || "").trim())
+        .filter(Boolean)
+    );
+    setIpdPatientCodesToday(uhidSet);
+  };
+
   useEffect(() => {
     const init = async () => {
       try {
         await loadPatients();
         await loadDoctors();
         await loadVisits();
+        await loadIpdPatientCodesToday();
       } catch (error: any) {
         toast({ title: "Failed to load OPD data", description: error?.message || "Unable to load OPD module.", variant: "destructive" });
       }
     };
     void init();
   }, []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.altKey &&
+        !event.ctrlKey &&
+        !event.shiftKey &&
+        !event.metaKey &&
+        event.key.toLowerCase() === "a"
+      ) {
+        event.preventDefault();
+        if (submitting) return;
+        void openNewDialog();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [submitting, visits]);
 
   const closeDialog = () => {
     setOpen(false);
@@ -255,20 +409,26 @@ const OPD = () => {
     setForm(emptyForm);
   };
 
-  const fetchNextToken = async (visitDate: string) => {
+  const fetchNextToken = async (visitDate: string, doctorName?: string) => {
+    const doctor = String(doctorName || "").trim();
+    if (!doctor) {
+      return nextTokenFromVisits(visits, visitDate, doctor);
+    }
     try {
-      const res = await apiGet<{ token_no?: string }>(`/opd-visits?action=next_token&visit_date=${encodeURIComponent(visitDate)}`);
+      const res = await apiGet<{ token_no?: string }>(
+        `/opd-visits?action=next_token&visit_date=${encodeURIComponent(visitDate)}&doctor_name=${encodeURIComponent(doctor)}`
+      );
       const token = String(res?.token_no || "").trim();
       if (token) return token;
     } catch {
       // Fall back to client-side calculation from loaded visits.
     }
-    return nextTokenFromVisits(visits, visitDate);
+    return nextTokenFromVisits(visits, visitDate, doctor);
   };
 
   const openNewDialog = async () => {
     const visitDate = todayIso();
-    const token = await fetchNextToken(visitDate);
+    const token = await fetchNextToken(visitDate, "");
     setEditingId(null);
     setPrefilledPatientLocked(false);
     setPatientLookup("");
@@ -278,7 +438,7 @@ const OPD = () => {
 
   const openNewDialogForPatient = async (patient: PatientLite, doctorName?: string) => {
     const visitDate = todayIso();
-    const token = await fetchNextToken(visitDate);
+    const token = await fetchNextToken(visitDate, doctorName || "");
     setEditingId(null);
     setPrefilledPatientLocked(true);
     setPatientLookup(getPatientOptionLabel(patient));
@@ -290,6 +450,7 @@ const OPD = () => {
       age: String(patient.age || ""),
       gender: patient.gender || "Male",
       doctor_name: (doctorName || "").trim(),
+      visit_type: "Consultation",
       location: patient.location || "General Medicine",
       visit_date: visitDate,
       token_no: token,
@@ -347,7 +508,7 @@ const OPD = () => {
       }
     }
 
-    const effectiveToken = form.token_no.trim() || (await fetchNextToken(form.visit_date || todayIso()));
+    const effectiveToken = form.token_no.trim() || (await fetchNextToken(form.visit_date || todayIso(), form.doctor_name));
 
     const payload = {
       uhid: form.uhid,
@@ -356,6 +517,7 @@ const OPD = () => {
       age: Number.parseInt(form.age, 10),
       gender: form.gender,
       doctor_name: form.doctor_name.trim(),
+      visit_type: String(form.visit_type || "Consultation"),
       location: form.location,
       visit_date: form.visit_date,
       visit_time: normalizeTimeInput(form.visit_time) || form.visit_time.trim(),
@@ -402,6 +564,9 @@ const OPD = () => {
       age: safeAge,
       gender: safeGender,
       doctor_name: v.doctor_name,
+      visit_type: (visitTypeOptions as readonly string[]).includes(String(v.visit_type || ""))
+        ? String(v.visit_type)
+        : "Consultation",
       location: v.location,
       visit_date: normalizeDate(v.visit_date),
       visit_time: normalizeTimeInput(v.visit_time),
@@ -427,8 +592,54 @@ const OPD = () => {
   }, [location.search, patientOptions]);
 
   const handleDelete = async (visit: OPDVisit) => {
-    const ok = window.confirm(`Delete OPD visit for ${visit.patient_name} (${visit.uhid})?`);
-    if (!ok) return;
+    const today = todayIso();
+    const uhid = String(visit.uhid || "").trim();
+    if (!uhid) {
+      toast({ title: "Delete failed", description: "UHID is missing for this OPD record.", variant: "destructive" });
+      return;
+    }
+
+    let latestTodayLinkedBill: BillRowLite | null = null;
+    try {
+      const bills = await apiGet<BillRowLite[] | { rows?: BillRowLite[] }>(`/bills?uhid=${encodeURIComponent(uhid)}`);
+      const rows = Array.isArray(bills) ? bills : Array.isArray(bills?.rows) ? bills.rows : [];
+      const linkedTodayBills = rows
+        .filter((b) => normalizeDate((b as any).bill_date) === today)
+        .filter((b) => {
+          const linkedOpd = String((b.opd_visit_id ?? b.opd_id ?? "") || "").trim();
+          return linkedOpd !== "" && linkedOpd === String(visit.id || "").trim();
+        })
+        .sort((a, b) => {
+          const da = String(a.bill_date || "");
+          const db = String(b.bill_date || "");
+          const byDate = db.localeCompare(da);
+          if (byDate !== 0) return byDate;
+          return Number(b.bill_id || 0) - Number(a.bill_id || 0);
+        });
+      latestTodayLinkedBill = linkedTodayBills[0] || null;
+    } catch {
+      // Billing lookup is best-effort; continue with standard delete confirmation.
+      latestTodayLinkedBill = null;
+    }
+
+    if (latestTodayLinkedBill) {
+      const deleteWithBills = window.confirm("Bills related to this OPD patient exist today. Delete them as well?");
+      if (!deleteWithBills) return;
+      try {
+        await apiDelete(`/bills/${latestTodayLinkedBill.bill_id}`);
+      } catch (error: any) {
+        toast({
+          title: "Delete failed",
+          description: error?.message || "Unable to delete today's latest linked billing record.",
+          variant: "destructive",
+        });
+        return;
+      }
+    } else {
+      const ok = window.confirm(`Delete OPD visit for ${visit.patient_name} (${visit.uhid})?`);
+      if (!ok) return;
+    }
+
     try {
       await apiDelete(`/opd-visits/${visit.id}`);
       await loadVisits();
@@ -436,6 +647,24 @@ const OPD = () => {
     } catch (error: any) {
       toast({ title: "Delete failed", description: error?.message || "Unable to delete OPD visit.", variant: "destructive" });
     }
+  };
+
+  const handleAdmitFromOpd = async (visit: OPDVisit) => {
+    const uhid = String(visit.uhid || "").trim();
+    if (!uhid) {
+      toast({ title: "UHID missing", description: "Cannot open IPD admission without UHID.", variant: "destructive" });
+      return;
+    }
+
+    try {
+      await apiPost<PromoteBillResponse>("/opd-visits?action=promote_last_opd_bill_to_ipd", { uhid });
+    } catch {
+      // Continue to IPD flow even if bill promotion fails.
+    }
+
+    navigate(
+      `/ipd?action=new&uhid=${encodeURIComponent(uhid)}&doctor_name=${encodeURIComponent(visit.doctor_name || "")}`
+    );
   };
 
   const doctorWiseStats = useMemo(() => {
@@ -486,7 +715,12 @@ const OPD = () => {
       <div className="flex flex-col sm:flex-row gap-3 mb-4 items-start sm:items-center justify-between">
         <div className="relative w-full sm:w-72">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input placeholder="Search UHID, token, doctor..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" />
+          <Input
+            placeholder="Search UHID, token, doctor..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="pl-9"
+          />
         </div>
         <Dialog open={open} onOpenChange={(v) => (v ? setOpen(true) : closeDialog())}>
           <DialogTrigger asChild>
@@ -524,6 +758,19 @@ const OPD = () => {
                     <option key={name} value={name} />
                   ))}
                 </datalist>
+              </div>
+              <div>
+                <Label>Visit Type</Label>
+                <Select value={String(form.visit_type || "Consultation")} onValueChange={(v) => setForm({ ...form, visit_type: v as any })}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="Consultation">Consultation</SelectItem>
+                    <SelectItem value="Dressing">Dressing</SelectItem>
+                    <SelectItem value="Report Review">Report Review</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
               <div><Label>Visit Date</Label><Input type="date" value={form.visit_date} onChange={(e) => setForm({ ...form, visit_date: e.target.value })} /></div>
               <div>
@@ -578,12 +825,13 @@ const OPD = () => {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>OPD ID</TableHead>
                   <TableHead>UHID</TableHead>
                   <TableHead>Token</TableHead>
-                  <TableHead>Patient</TableHead>
+                  <TableHead>Patient Name</TableHead>
+                  <TableHead>Age/Gender</TableHead>
+                  <TableHead>Mobile</TableHead>
                   <TableHead>Doctor</TableHead>
-                  <TableHead>Location</TableHead>
+                  <TableHead>Visit Type</TableHead>
                   <TableHead>Date/Time</TableHead>
                   <TableHead>OPD Status</TableHead>
                   <TableHead>Payment Status</TableHead>
@@ -593,12 +841,18 @@ const OPD = () => {
               <TableBody>
                 {filtered.map((v) => (
                   <TableRow key={v.id}>
-                    <TableCell>{v.id}</TableCell>
+                    {(() => {
+                      const patientCode = String(v.uhid || "").trim();
+                      const hasIpdToday = patientCode ? ipdPatientCodesToday.has(patientCode) : false;
+                      return (
+                        <>
                     <TableCell>{v.uhid}</TableCell>
                     <TableCell>{v.token_no}</TableCell>
                     <TableCell>{v.patient_name}</TableCell>
+                    <TableCell>{getVisitAgeGender(v)}</TableCell>
+                    <TableCell>{getVisitMobile(v, patients)}</TableCell>
                     <TableCell>{v.doctor_name}</TableCell>
-                    <TableCell>{v.location}</TableCell>
+                    <TableCell>{String(v.visit_type || "Consultation")}</TableCell>
                     <TableCell>{v.visit_date} · {v.visit_time}</TableCell>
                     <TableCell><Badge className={statusColor(v.status)}>{v.status}</Badge></TableCell>
                     <TableCell><Badge className={paymentStatusColor(v.payment_status)}>{v.payment_status || "Unpaid"}</Badge></TableCell>
@@ -612,6 +866,15 @@ const OPD = () => {
                         >
                           <IndianRupee className="h-4 w-4" />
                         </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          title={hasIpdToday ? "IPD admission already exists for today" : "Admit IPD Patient"}
+                          disabled={hasIpdToday}
+                          onClick={() => void handleAdmitFromOpd(v)}
+                        >
+                          <BedDouble className="h-4 w-4" />
+                        </Button>
                         <Button variant="ghost" size="icon" onClick={() => openEdit(v)} title="Edit">
                           <Pencil className="h-4 w-4" />
                         </Button>
@@ -620,6 +883,9 @@ const OPD = () => {
                         </Button>
                       </div>
                     </TableCell>
+                        </>
+                      );
+                    })()}
                   </TableRow>
                 ))}
               </TableBody>

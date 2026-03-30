@@ -283,7 +283,9 @@ try {
 
 if ($method === "GET") {
   try {
-    $patientCode = isset($_GET["uhid"]) ? trim((string)$_GET["uhid"]) : "";
+    $patientCode = isset($_GET["uhid"])
+      ? trim((string)$_GET["uhid"])
+      : trim((string)($_GET["patient_code"] ?? ""));
     if ($patientCode === "") {
       http_response_code(400);
       echo json_encode(["message" => "Missing uhid"]);
@@ -383,7 +385,9 @@ if ($method === "GET") {
 if ($method === "POST") {
   $body = read_json_body();
   $action = isset($body["action"]) ? trim((string)$body["action"]) : "";
-  $patientCode = isset($body["uhid"]) ? trim((string)$body["uhid"]) : "";
+  $patientCode = isset($body["uhid"])
+    ? trim((string)$body["uhid"])
+    : trim((string)($body["patient_code"] ?? ""));
   $performedBy = text_or_null($body["performed_by"] ?? null) ?? "admin";
 
   if ($action === "") {

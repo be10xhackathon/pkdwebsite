@@ -1,10 +1,11 @@
-import { Dispatch, SetStateAction, useMemo, useState } from "react";
+import { Dispatch, SetStateAction, useEffect, useMemo, useRef, useState } from "react";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import {
   Dialog,
@@ -50,6 +51,8 @@ interface Patient {
   age: number;
   gender: PatientGender;
   mobile: string;
+  email?: string;
+  address?: string;
   location: string;
   status: PatientStatus;
   registered_date: string;
@@ -95,6 +98,44 @@ const getInitials = (name: string) => {
   }
   return (parts[0] || "NA").slice(0, 2).toUpperCase();
 };
+const formatRegisteredDate = (value: string | undefined) => {
+  const raw = String(value || "").trim();
+  if (!raw) return "—";
+  const normalized = raw.replace(" ", "T");
+  const parsed = new Date(normalized);
+  if (Number.isNaN(parsed.getTime())) return raw;
+  const yyyy = parsed.getFullYear();
+  const dd = String(parsed.getDate()).padStart(2, "0");
+  const mm = String(parsed.getMonth() + 1).padStart(2, "0");
+  const hour24 = parsed.getHours();
+  const hour12 = hour24 % 12 || 12;
+  const hh = String(hour12).padStart(2, "0");
+  const min = String(parsed.getMinutes()).padStart(2, "0");
+  const ampm = hour24 >= 12 ? "PM" : "AM";
+  return `${yyyy}-${mm}-${dd} ${hh}:${min} ${ampm}`;
+};
+const resolveAddress = (address?: string, location?: string) => {
+  const addr = String(address || "").trim();
+  if (addr) return addr;
+  const loc = String(location || "").trim();
+  if (loc) return loc;
+  return "—";
+};
+const deriveLocationFromAddress = (address?: string) => {
+  const cleaned = String(address || "").trim();
+  if (!cleaned) return "";
+  const tokens = cleaned
+    .split(/[\s,.;:/\\|-]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  return tokens.length ? tokens[tokens.length - 1] : "";
+};
+const resolveLocation = (location?: string, address?: string) => {
+  const loc = String(location || "").trim();
+  if (loc) return loc;
+  return deriveLocationFromAddress(address);
+};
+const isValidEmail = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 
 const fetchPatients = async (): Promise<Patient[]> => {
   return apiGet<Patient[]>("/patients");
@@ -112,12 +153,16 @@ const Patients = () => {
     age: "",
     gender: "Male" as PatientGender,
     phone: "",
+    email: "",
+    address: "",
     location: "",
     status: "Outpatient" as PatientStatus,
-    registeredDate: todayISOInIST(),
   });
 
   const queryClient = useQueryClient();
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const addSubmitRef = useRef<HTMLButtonElement | null>(null);
+  const editSubmitRef = useRef<HTMLButtonElement | null>(null);
   const { data: patients = [], isLoading } = useQuery({
     queryKey: ["patients"],
     queryFn: fetchPatients,
@@ -151,9 +196,10 @@ const Patients = () => {
       age: number;
       gender: PatientGender;
       mobile: string;
+      email?: string;
+      address?: string;
       location: string;
       status: PatientStatus;
-      registered_date: string;
       initials: string;
     }) => apiPost("/patients", payload),
     onSuccess: () => {
@@ -174,9 +220,10 @@ const Patients = () => {
       age: number;
       gender: PatientGender;
       mobile: string;
+      email?: string;
+      address?: string;
       location: string;
       status: PatientStatus;
-      registered_date: string;
       initials: string;
     }) => apiPut(`/patients/${payload.id}`, payload),
     onSuccess: () => {
@@ -252,6 +299,18 @@ const Patients = () => {
       ),
     [appointmentsLookup, todayIso]
   );
+  const opdPatientCodesAny = useMemo(
+    () => new Set(opdVisitsLookup.map((row) => (row.uhid || "").trim()).filter(Boolean)),
+    [opdVisitsLookup]
+  );
+  const ipdPatientCodesAny = useMemo(
+    () => new Set(ipdAdmissionsLookup.map((row) => (row.uhid || "").trim()).filter(Boolean)),
+    [ipdAdmissionsLookup]
+  );
+  const appointmentPatientCodesAny = useMemo(
+    () => new Set(appointmentsLookup.map((row) => (row.uhid || "").trim()).filter(Boolean)),
+    [appointmentsLookup]
+  );
 
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
@@ -259,6 +318,7 @@ const Patients = () => {
       const matchesSearch =
         (p.name || "").toLowerCase().includes(q) ||
         (p.uhid || "").toLowerCase().includes(q) ||
+        (p.address || "").toLowerCase().includes(q) ||
         (p.location || "").toLowerCase().includes(q) ||
         (p.mobile || "").toLowerCase().includes(q) ||
         (p.status || "").toLowerCase().includes(q);
@@ -278,14 +338,34 @@ const Patients = () => {
       age: "",
       gender: "Male",
       phone: "",
+      email: "",
+      address: "",
       location: "",
       status: "Outpatient",
-      registeredDate: todayISOInIST(),
     });
   };
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.altKey &&
+        !event.ctrlKey &&
+        !event.shiftKey &&
+        !event.metaKey &&
+        event.key.toLowerCase() === "a"
+      ) {
+        event.preventDefault();
+        if (addMutation.isPending) return;
+        resetForm();
+        setAddOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [addMutation.isPending]);
+
   const validateForm = () => {
-    if (!form.name.trim() || !form.age || !form.location.trim() || !form.registeredDate) {
+    if (!form.name.trim() || !form.age || !form.location.trim()) {
       toast({ title: "Missing fields", description: "Please fill all required fields.", variant: "destructive" });
       return false;
     }
@@ -294,20 +374,56 @@ const Patients = () => {
       toast({ title: "Invalid age", description: "Enter a valid age.", variant: "destructive" });
       return false;
     }
+    const email = form.email.trim();
+    if (email && !isValidEmail(email)) {
+      toast({ title: "Invalid email", description: "Please enter a valid email address.", variant: "destructive" });
+      return false;
+    }
     return true;
   };
 
   const handleAddPatient = () => {
     if (!validateForm()) return;
+    const normalizedName = form.name.trim().toLowerCase();
+    const normalizedAge = Number.parseInt(form.age, 10);
+    const normalizedGender = String(form.gender || "").trim().toLowerCase();
+    const normalizedMobile = toTenDigitPhone(form.phone).trim();
+    const normalizedEmail = form.email.trim().toLowerCase();
+
+    const existingPatient = patients.find((p) => {
+      const nameMatch = (p.name || "").trim().toLowerCase() === normalizedName;
+      const ageMatch = Number(p.age || 0) === normalizedAge;
+      const genderMatch = String(p.gender || "").trim().toLowerCase() === normalizedGender;
+      const mobileMatch = toTenDigitPhone(p.mobile || "").trim() === normalizedMobile;
+      const emailMatch = String(p.email || "").trim().toLowerCase() === normalizedEmail;
+      return nameMatch && ageMatch && genderMatch && mobileMatch && emailMatch;
+    });
+
+    if (existingPatient) {
+      const openExisting = window.confirm(
+        "This patient has already been registered. Do you want me open the patient details?"
+      );
+      if (openExisting) {
+        setAddOpen(false);
+        resetForm();
+        openEdit(existingPatient);
+      } else {
+        setAddOpen(false);
+        resetForm();
+      }
+      return;
+    }
+
     addMutation.mutate({
       uhid: nextPatientCode,
       name: form.name.trim(),
       age: Number.parseInt(form.age, 10),
       gender: form.gender,
       mobile: form.phone.trim(),
-      location: form.location.trim(),
+      email: form.email.trim() || undefined,
+      address: form.address.trim() || form.location.trim() || undefined,
+      location: resolveLocation(form.location, form.address),
       status: form.status,
-      registered_date: form.registeredDate,
       initials: getInitials(form.name),
     });
   };
@@ -319,9 +435,10 @@ const Patients = () => {
       age: String(patient.age || ""),
       gender: patient.gender || "Male",
       phone: patient.mobile || "",
-      location: patient.location || "",
+      email: patient.email || "",
+      address: resolveAddress(patient.address, patient.location) === "—" ? "" : resolveAddress(patient.address, patient.location),
+      location: resolveLocation(patient.location, patient.address),
       status: patient.status || "Outpatient",
-      registeredDate: patient.registered_date || todayISOInIST(),
     });
     setEditOpen(true);
   };
@@ -334,28 +451,51 @@ const Patients = () => {
       age: Number.parseInt(form.age, 10),
       gender: form.gender,
       mobile: form.phone.trim(),
-      location: form.location.trim(),
+      email: form.email.trim() || undefined,
+      address: form.address.trim() || form.location.trim() || undefined,
+      location: resolveLocation(form.location, form.address),
       status: form.status,
-      registered_date: form.registeredDate,
       initials: getInitials(form.name),
     });
   };
 
-  const handleDelete = (id: string, name: string, uhid: string) => {
+  const handleDelete = async (id: string, name: string, uhid: string) => {
     const patientCode = (uhid || "").trim();
-    const hasTodayAppointment = appointmentPatientCodesToday.has(patientCode);
-    const hasTodayOpd = opdPatientCodesToday.has(patientCode);
-    const hasTodayIpd = ipdPatientCodesToday.has(patientCode);
-    const hasTodayLinkedRecords = hasTodayAppointment || hasTodayOpd || hasTodayIpd;
-    const ok = hasTodayLinkedRecords
-      ? window.confirm(
-          `Appointments, OPD, or IPD records exist for today for ${name}. ` +
-            `All the Appointments, OPD, IPD records will be deleted along with patient record. Continue?`
-        )
-      : window.confirm(`Delete ${name}? This action cannot be undone.`);
+    const hasAppointmentRecords = appointmentPatientCodesAny.has(patientCode);
+    const hasOpdRecords = opdPatientCodesAny.has(patientCode);
+    const hasIpdRecords = ipdPatientCodesAny.has(patientCode);
+
+    let hasBillingRecords = false;
+    try {
+      const bills = await apiGet<any[]>(`/bills?uhid=${encodeURIComponent(patientCode)}`);
+      hasBillingRecords = Array.isArray(bills) && bills.length > 0;
+    } catch (error: any) {
+      toast({
+        title: "Delete blocked",
+        description: error?.message || "Unable to validate downstream Billing records.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    if (hasAppointmentRecords || hasOpdRecords || hasIpdRecords || hasBillingRecords) {
+      window.alert(
+        "Old records exist in the downstream systems (Appointments/OPD/IPD/Billing). This patient could not be deleted."
+      );
+      return;
+    }
+
+    const ok = window.confirm(`Delete ${name}? This action cannot be undone.`);
     if (!ok) return;
     deleteMutation.mutate(id);
   };
+
+  useEffect(() => {
+    setTimeout(() => {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    }, 0);
+  }, []);
 
 
   return (
@@ -413,6 +553,7 @@ const Patients = () => {
             <div className="relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
               <Input
+                ref={searchInputRef}
                 placeholder="Search patients..."
                 className="pl-9 w-full sm:w-72 bg-card border-border"
                 value={search}
@@ -453,16 +594,13 @@ const Patients = () => {
                 form={form}
                 setForm={setForm}
                 locationOptions={locationOptions}
-                submitOnRegisteredDateEnter
-                onRegisteredDateEnter={() => {
-                  void handleAddPatient();
-                }}
+                onAddressTab={() => addSubmitRef.current?.focus()}
               />
               <DialogFooter className="gap-2">
                 <DialogClose asChild>
                   <Button variant="outline">Cancel</Button>
                 </DialogClose>
-                <Button onClick={handleAddPatient} disabled={addMutation.isPending}>
+                <Button ref={addSubmitRef} onClick={handleAddPatient} disabled={addMutation.isPending}>
                   {addMutation.isPending ? "Saving..." : "Add Patient"}
                 </Button>
               </DialogFooter>
@@ -479,16 +617,13 @@ const Patients = () => {
               form={form}
               setForm={setForm}
               locationOptions={locationOptions}
-              submitOnRegisteredDateEnter
-              onRegisteredDateEnter={() => {
-                void handleSaveEdit();
-              }}
+              onAddressTab={() => editSubmitRef.current?.focus()}
             />
             <DialogFooter className="gap-2">
               <DialogClose asChild>
                 <Button variant="outline">Cancel</Button>
               </DialogClose>
-              <Button onClick={handleSaveEdit} disabled={editMutation.isPending}>
+              <Button ref={editSubmitRef} onClick={handleSaveEdit} disabled={editMutation.isPending}>
                 {editMutation.isPending ? "Saving..." : "Save Changes"}
               </Button>
             </DialogFooter>
@@ -509,12 +644,13 @@ const Patients = () => {
                 <TableHeader>
                   <TableRow className="bg-green-100/70">
                     <TableHead>UHID</TableHead>
-                    <TableHead>Patient</TableHead>
+                    <TableHead>Patient Name</TableHead>
                     <TableHead className="hidden md:table-cell">Age/Gender</TableHead>
-                    <TableHead className="hidden lg:table-cell">Phone</TableHead>
-                    <TableHead>Location</TableHead>
+                    <TableHead className="hidden lg:table-cell">Mobile</TableHead>
+                    <TableHead className="hidden lg:table-cell">Email</TableHead>
+                    <TableHead>Address</TableHead>
                     <TableHead>Status</TableHead>
-                    <TableHead className="hidden md:table-cell">Date</TableHead>
+                    <TableHead className="hidden md:table-cell">Registered Date</TableHead>
                     <TableHead className="w-[220px]">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -543,14 +679,17 @@ const Patients = () => {
                       <TableCell className="hidden lg:table-cell text-sm text-muted-foreground">
                         {patient.mobile || "—"}
                       </TableCell>
-                      <TableCell className="text-sm">{patient.location || "—"}</TableCell>
+                      <TableCell className="hidden lg:table-cell text-sm text-muted-foreground">
+                        {patient.email || "—"}
+                      </TableCell>
+                      <TableCell className="text-sm">{resolveAddress(patient.address, patient.location)}</TableCell>
                       <TableCell>
                         <Badge variant="outline" className={`text-xs ${statusColor(patient.status)}`}>
                           {patient.status}
                         </Badge>
                       </TableCell>
                       <TableCell className="hidden md:table-cell text-sm text-muted-foreground">
-                        {patient.registered_date}
+                        {formatRegisteredDate(patient.registered_date)}
                       </TableCell>
                       <TableCell className="whitespace-nowrap">
                         <div className="flex items-center gap-1 flex-nowrap">
@@ -593,7 +732,7 @@ const Patients = () => {
                             variant="ghost"
                             size="icon"
                             className="h-8 w-8 text-destructive"
-                            onClick={() => handleDelete(patient.id, patient.name, patient.uhid)}
+                            onClick={() => void handleDelete(patient.id, patient.name, patient.uhid)}
                             disabled={deleteMutation.isPending}
                           >
                             <Trash2 className="h-4 w-4" />
@@ -618,17 +757,17 @@ const PatientForm = ({
   setForm,
   locationOptions,
   nameDisabled = false,
-  submitOnRegisteredDateEnter = false,
-  onRegisteredDateEnter,
+  onAddressTab,
 }: {
   form: {
     name: string;
     age: string;
     gender: PatientGender;
     phone: string;
+    email: string;
+    address: string;
     location: string;
     status: PatientStatus;
-    registeredDate: string;
   };
   setForm: Dispatch<
     SetStateAction<{
@@ -636,15 +775,15 @@ const PatientForm = ({
       age: string;
       gender: PatientGender;
       phone: string;
+      email: string;
+      address: string;
       location: string;
       status: PatientStatus;
-      registeredDate: string;
     }>
   >;
   locationOptions: string[];
   nameDisabled?: boolean;
-  submitOnRegisteredDateEnter?: boolean;
-  onRegisteredDateEnter?: () => void;
+  onAddressTab?: () => void;
 }) => (
   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 py-2">
     <div className="space-y-1.5">
@@ -680,7 +819,7 @@ const PatientForm = ({
       </Select>
     </div>
     <div className="space-y-1.5">
-      <Label htmlFor="patient-phone">Phone</Label>
+      <Label htmlFor="patient-phone">Mobile</Label>
       <Input
         id="patient-phone"
         type="text"
@@ -706,19 +845,31 @@ const PatientForm = ({
         ))}
       </datalist>
     </div>
-    <div className="space-y-1.5 sm:col-span-2">
-      <Label htmlFor="patient-date">Registered Date</Label>
+    <div className="space-y-1.5">
+      <Label htmlFor="patient-email">Email (Optional)</Label>
       <Input
-        id="patient-date"
-        type="date"
-        value={form.registeredDate}
+        id="patient-email"
+        type="text"
+        value={form.email}
+        onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
+        placeholder="name@example.com"
+      />
+    </div>
+    <div className="space-y-1.5 sm:col-span-2">
+      <Label htmlFor="patient-address">Address</Label>
+      <Textarea
+        id="patient-address"
+        value={form.address}
+        onChange={(e) => setForm((f) => ({ ...f, address: e.target.value }))}
+        onFocus={(e) => e.currentTarget.select()}
         onKeyDown={(e) => {
-          if (submitOnRegisteredDateEnter && e.key === "Enter") {
+          if (e.key === "Tab" && !e.shiftKey) {
             e.preventDefault();
-            onRegisteredDateEnter?.();
+            onAddressTab?.();
           }
         }}
-        onChange={(e) => setForm((f) => ({ ...f, registeredDate: e.target.value }))}
+        placeholder="Enter address"
+        rows={3}
       />
     </div>
   </div>

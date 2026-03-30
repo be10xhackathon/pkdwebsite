@@ -60,7 +60,8 @@ try {
   fail(500, "Failed to initialize documents schema");
 }
 
-$patientCode = strtoupper(trim((string)($_POST["uhid"] ?? "")));
+$patientCodeRaw = (string)($_POST["uhid"] ?? $_POST["patient_code"] ?? "");
+$patientCode = strtoupper(trim($patientCodeRaw));
 $encounterIdRaw = trim((string)($_POST["encounter_id"] ?? ""));
 $encounterId = $encounterIdRaw !== "" ? (int)$encounterIdRaw : null;
 $title = trim((string)($_POST["title"] ?? ""));

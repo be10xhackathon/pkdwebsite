@@ -226,6 +226,8 @@ function create_bill_for_new_ipd_admission(
   if (has_column($pdo, "bills_detail", "tax_percent")) { $detailCols[] = "tax_percent"; $detailVals[] = ":tax_percent"; $detailParams[":tax_percent"] = $taxPercent; }
   if (has_column($pdo, "bills_detail", "tax_amount")) { $detailCols[] = "tax_amount"; $detailVals[] = ":tax_amount"; $detailParams[":tax_amount"] = $taxAmount; }
   if (has_column($pdo, "bills_detail", "GST")) { $detailCols[] = "GST"; $detailVals[] = ":gst"; $detailParams[":gst"] = $taxPercent; }
+  if (has_column($pdo, "bills_detail", "dr_amount")) { $detailCols[] = "dr_amount"; $detailVals[] = ":dr_amount"; $detailParams[":dr_amount"] = 0; }
+  if (has_column($pdo, "bills_detail", "nh_amount")) { $detailCols[] = "nh_amount"; $detailVals[] = ":nh_amount"; $detailParams[":nh_amount"] = $totalAmount; }
   if (has_column($pdo, "bills_detail", "item_status")) { $detailCols[] = "item_status"; $detailVals[] = ":item_status"; $detailParams[":item_status"] = "Active"; }
   if (has_column($pdo, "bills_detail", "performed_at")) { $detailCols[] = "performed_at"; $detailVals[] = ":performed_at"; $detailParams[":performed_at"] = $billDate; }
 
@@ -589,6 +591,17 @@ if ($method === "GET") {
       ? "COALESCE(p.address, '')"
       : (has_column($pdo, "patients", "location") ? "COALESCE(p.location, '')" : "''");
 
+    $expectedDischargeExpr = has_column($pdo, "ipd_admissions", "dischaged_date")
+      ? "i.dischaged_date AS expected_discharge"
+      : (has_column($pdo, "ipd_admissions", "discharged_date")
+      ? "i.discharged_date AS expected_discharge"
+      : table_col_expr($pdo, "i", "ipd_admissions", "expected_discharge", "NULL"));
+    $dischagedDateExpr = has_column($pdo, "ipd_admissions", "dischaged_date")
+      ? "i.dischaged_date AS dischaged_date"
+      : (has_column($pdo, "ipd_admissions", "discharged_date")
+      ? "i.discharged_date AS dischaged_date"
+      : table_col_expr($pdo, "i", "ipd_admissions", "expected_discharge", "NULL"));
+
     $selectCols = [
       $idExpr,
       $patientCodeExpr,
@@ -605,16 +618,23 @@ if ($method === "GET") {
       table_col_expr($pdo, "i", "ipd_admissions", "address", $addressFallback),
       table_col_expr($pdo, "i", "ipd_admissions", "location", $locationFallback),
       table_col_expr($pdo, "i", "ipd_admissions", "admission_date", "NULL"),
-      table_col_expr($pdo, "i", "ipd_admissions", "expected_discharge", "NULL"),
+      $expectedDischargeExpr,
+      $dischagedDateExpr,
       table_col_expr($pdo, "i", "ipd_admissions", "status", "'Admitted'"),
       table_col_expr($pdo, "i", "ipd_admissions", "notes", "NULL"),
     ];
+
+    $hasAdmissionDate = has_column($pdo, "ipd_admissions", "admission_date");
+    $whereClause = $hasAdmissionDate
+      ? "WHERE DATE(i.admission_date) >= DATE_SUB(CURDATE(), INTERVAL 1 YEAR)"
+      : "";
 
     $sql = "
       SELECT
         " . implode(",\n        ", $selectCols) . "
       FROM ipd_admissions i
       {$joinClause}
+      {$whereClause}
       ORDER BY {$orderBy}
       LIMIT {$limit}
     ";
@@ -645,6 +665,30 @@ if ($method === "GET") {
       }
     }
     unset($r);
+
+    usort($rows, function ($a, $b) {
+      $statusA = strtolower(trim((string)($a["status"] ?? "")));
+      $statusB = strtolower(trim((string)($b["status"] ?? "")));
+      $payA = strtolower(trim((string)($a["payment_status"] ?? "")));
+      $payB = strtolower(trim((string)($b["payment_status"] ?? "")));
+
+      $priority = function (string $status, string $payment): int {
+        if ($status === "admitted") return 0;
+        if ($status === "discharged" && $payment === "unpaid") return 1;
+        if ($status === "discharged") return 2;
+        return 3;
+      };
+
+      $pa = $priority($statusA, $payA);
+      $pb = $priority($statusB, $payB);
+      if ($pa !== $pb) return $pa <=> $pb;
+
+      $ta = strtotime((string)($a["admission_date"] ?? "")) ?: 0;
+      $tb = strtotime((string)($b["admission_date"] ?? "")) ?: 0;
+      if ($ta !== $tb) return $tb <=> $ta;
+
+      return strnatcasecmp((string)($a["id"] ?? ""), (string)($b["id"] ?? ""));
+    });
 
     echo json_encode($rows);
     exit;
@@ -768,8 +812,15 @@ if ($method === "POST") {
     if (has_column($pdo, "ipd_admissions", "admission_date")) {
       add_insert_col($columns, $params, "admission_date", normalize_date((string)($body["admission_date"] ?? "")) ?? date("Y-m-d H:i:s"));
     }
+    $expectedDischargeInput = normalize_date((string)($body["expected_discharge"] ?? ""));
     if (has_column($pdo, "ipd_admissions", "expected_discharge")) {
-      add_insert_col($columns, $params, "expected_discharge", normalize_date((string)($body["expected_discharge"] ?? "")));
+      add_insert_col($columns, $params, "expected_discharge", $expectedDischargeInput);
+    }
+    // On admit flow, never stamp discharged date.
+    if (has_column($pdo, "ipd_admissions", "dischaged_date")) {
+      add_insert_col($columns, $params, "dischaged_date", null);
+    } elseif (has_column($pdo, "ipd_admissions", "discharged_date")) {
+      add_insert_col($columns, $params, "discharged_date", null);
     }
     if (has_column($pdo, "ipd_admissions", "status")) {
       add_insert_col($columns, $params, "status", normalize_status((string)($body["status"] ?? "Admitted")));
@@ -900,11 +951,26 @@ if ($method === "PUT") {
       $location = isset($body["location"]) ? trim((string)$body["location"]) : trim((string)($resolved["location"] ?? ""));
       add_set_col($setParts, $params, "location", $location);
     }
-    if (has_column($pdo, "ipd_admissions", "expected_discharge")) {
-      add_set_col($setParts, $params, "expected_discharge", normalize_date((string)($body["expected_discharge"] ?? "")));
-    }
+    $statusValue = normalize_status((string)($body["status"] ?? "Admitted"));
     if (has_column($pdo, "ipd_admissions", "status")) {
-      add_set_col($setParts, $params, "status", normalize_status((string)($body["status"] ?? "Admitted")));
+      add_set_col($setParts, $params, "status", $statusValue);
+    }
+
+    $explicitDischargeDateInput = normalize_date((string)($body["dischaged_date"] ?? ($body["discharged_date"] ?? "")));
+    $fallbackFromExpected = normalize_date((string)($body["expected_discharge"] ?? ""));
+    $finalDischargeDateInput = $explicitDischargeDateInput ?? $fallbackFromExpected;
+
+    // Do not update discharge date during regular edit/admit updates.
+    // Only set it when status becomes Discharged.
+    if ($statusValue === "Discharged") {
+      $dateToSet = $finalDischargeDateInput ?? date("Y-m-d H:i:s");
+      if (has_column($pdo, "ipd_admissions", "dischaged_date")) {
+        add_set_col($setParts, $params, "dischaged_date", $dateToSet);
+      } elseif (has_column($pdo, "ipd_admissions", "discharged_date")) {
+        add_set_col($setParts, $params, "discharged_date", $dateToSet);
+      } elseif (has_column($pdo, "ipd_admissions", "expected_discharge")) {
+        add_set_col($setParts, $params, "expected_discharge", $dateToSet);
+      }
     }
     if (has_column($pdo, "ipd_admissions", "notes")) {
       add_set_col($setParts, $params, "notes", isset($body["notes"]) ? trim((string)$body["notes"]) : null);

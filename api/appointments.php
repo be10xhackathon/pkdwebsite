@@ -236,6 +236,18 @@ function ensure_patients_master_and_appointments_schema(PDO $pdo): void {
   ensure_appointments_appt_id($pdo);
   $patientsHasId = column_exists($pdo, "patients", "id");
 
+  // Keep registered_date as DATETIME so time is preserved (not forced to 00:00:00).
+  try {
+    $typeStmt = $pdo->query("SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='patients' AND COLUMN_NAME='registered_date' LIMIT 1");
+    $typeRow = $typeStmt ? $typeStmt->fetch(PDO::FETCH_ASSOC) : null;
+    $dataType = strtolower((string)($typeRow["DATA_TYPE"] ?? ""));
+    if ($dataType === "date") {
+      $pdo->exec("ALTER TABLE patients MODIFY registered_date DATETIME NOT NULL");
+    }
+  } catch (Throwable $e) {
+    // Non-blocking schema adjustment.
+  }
+
   // Ensure appointments.uhid FK points to patients.uhid.
   $fkStmt = $pdo->query("SELECT CONSTRAINT_NAME, REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='appointments' AND COLUMN_NAME='uhid' AND REFERENCED_TABLE_NAME='patients' LIMIT 1");
   $fkRow = $fkStmt->fetch();
@@ -541,7 +553,7 @@ try {
         ":mobile" => $mobile !== "" ? $mobile : null,
         ":location" => $location,
         ":status" => "Outpatient",
-        ":registered_date" => $appointmentDate,
+        ":registered_date" => date("Y-m-d H:i:s"),
         ":initials" => build_initials($patientName),
       ];
       if ($patientsHasId) {

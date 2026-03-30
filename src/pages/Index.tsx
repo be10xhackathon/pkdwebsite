@@ -10,7 +10,7 @@ import { Link } from "react-router-dom";
 import { toast } from "@/hooks/use-toast";
 import { apiGet } from "@/lib/api";
 import { useQuery } from "@tanstack/react-query";
-import { todayISOInIST } from "@/lib/datetime";
+import { IST_TIMEZONE, todayISOInIST } from "@/lib/datetime";
 
 type PatientStatus = "Admitted" | "Outpatient" | "Discharged";
 type AppointmentStatus = "Confirmed" | "Pending" | "Cancelled";
@@ -96,6 +96,25 @@ const toDateOnly = (value: unknown) => {
   const text = safeDateText(value);
   const match = text.match(/^\d{4}-\d{2}-\d{2}/);
   return match ? match[0] : "";
+};
+
+const toDateOnlyInIST = (value: unknown) => {
+  const text = safeDateText(value).trim();
+  if (!text) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+
+  const normalized = text.includes("T") ? text : text.replace(" ", "T");
+  const parsed = new Date(normalized);
+  if (Number.isNaN(parsed.getTime())) return toDateOnly(text);
+
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: IST_TIMEZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(parsed);
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  return `${map.year}-${map.month}-${map.day}`;
 };
 
 const statusColor = (status: string) => {
@@ -193,15 +212,9 @@ const Index = () => {
   }, []);
 
   const today = todayISOInIST();
-  const todayAppointments = appointments.filter((a) => a.appointment_date === today);
+  const todayAppointments = appointments.filter((a) => toDateOnlyInIST(a.appointment_date) === today);
 
-  const patientsToday = patientRows.filter((row: any) => toDateOnly(row.registered_date) === today);
-  const totalPatientsTodayCount = patientsToday.length;
-  const patientsTodayAdmitted = patientsToday.filter((row: any) => row.status === "Admitted").length;
-  const patientsTodayOutpatient = patientsToday.filter((row: any) => row.status === "Outpatient").length;
-  const patientsTodayDischarged = patientsToday.filter((row: any) => row.status === "Discharged").length;
-
-  const opdTodayRows = opdRows.filter((row: any) => toDateOnly(row.visit_date) === today);
+  const opdTodayRows = opdRows.filter((row: any) => toDateOnlyInIST(row.visit_date) === today);
   const opdPatientsTodayCount = new Set(
     opdTodayRows.map((row) => (row.uhid || row.patient_id || "").trim()).filter(Boolean)
   ).size;
@@ -209,13 +222,20 @@ const Index = () => {
   const opdConsultationCount = opdTodayRows.filter((row: any) => row.status === "In Consultation").length;
   const opdCompletedCount = opdTodayRows.filter((row: any) => row.status === "Completed").length;
 
-  const ipdTodayRows = ipdRows.filter((row: any) => toDateOnly(row.admission_date) === today);
+  const ipdTodayRows = ipdRows.filter((row: any) => toDateOnlyInIST(row.admission_date) === today);
   const ipdPatientsTodayCount = new Set(
     ipdTodayRows.map((row) => (row.uhid || row.patient_id || "").trim()).filter(Boolean)
   ).size;
   const ipdAdmittedCount = ipdTodayRows.filter((row: any) => row.status === "Admitted").length;
   const ipdCriticalCount = ipdTodayRows.filter((row: any) => row.status === "Critical").length;
   const ipdDischargedCount = ipdTodayRows.filter((row: any) => row.status === "Discharged").length;
+  const totalPatientsTodayCount = new Set([
+    ...opdTodayRows.map((row: any) => (row.uhid || row.patient_id || "").trim()),
+    ...ipdTodayRows.map((row: any) => (row.uhid || row.patient_id || "").trim()),
+  ].filter(Boolean)).size;
+  const patientsTodayAdmitted = ipdAdmittedCount;
+  const patientsTodayOutpatient = opdPatientsTodayCount;
+  const patientsTodayDischarged = ipdDischargedCount;
 
   const stats = [
     {

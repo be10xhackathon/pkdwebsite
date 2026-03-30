@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -86,6 +86,8 @@ interface IPDAdmissionApiRow {
   location?: string;
   admission_date: string;
   expected_discharge?: string;
+  dischaged_date?: string;
+  discharged_date?: string;
   status: string;
   payment_status?: string;
   notes?: string;
@@ -152,6 +154,18 @@ const formatDateTime12 = (value: Date) => {
   return `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss} ${ampm}`;
 };
 
+const formatDateTime12NoSeconds = (value: Date) => {
+  const yyyy = value.getFullYear();
+  const mm = String(value.getMonth() + 1).padStart(2, "0");
+  const dd = String(value.getDate()).padStart(2, "0");
+  const hour24 = value.getHours();
+  const hour12 = hour24 % 12 || 12;
+  const hh = String(hour12).padStart(2, "0");
+  const mi = String(value.getMinutes()).padStart(2, "0");
+  const ampm = hour24 >= 12 ? "PM" : "AM";
+  return `${yyyy}-${mm}-${dd} ${hh}:${mi} ${ampm}`;
+};
+
 const formatDateTimeLocal = (value: Date) => {
   const yyyy = value.getFullYear();
   const mm = String(value.getMonth() + 1).padStart(2, "0");
@@ -167,21 +181,48 @@ const paymentStatusColor = (status?: string) => {
   if (s === "partially paid" || s === "partial") return "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300";
   return "bg-slate-100 text-slate-800 dark:bg-slate-900/30 dark:text-slate-300";
 };
+const formatAgeGender = (age?: number, gender?: string) => {
+  const safeAge = Number(age || 0);
+  const safeGender = String(gender || "").trim();
+  if (safeAge > 0 && safeGender) return `${safeAge}/${safeGender}`;
+  if (safeAge > 0) return `${safeAge}/—`;
+  if (safeGender) return `—/${safeGender}`;
+  return "—";
+};
+
+const getAdmissionMobile = (admission: IPDAdmission, patients: PatientLite[]) => {
+  const byContact = String(admission.contact || "").trim();
+  if (byContact) return byContact;
+  const code = String(admission.uhid || "").trim().toLowerCase();
+  const pid = String(admission.patient_id || "").trim().toLowerCase();
+  const name = String(admission.patient_name || "").trim().toLowerCase();
+  const patient = patients.find((p) => {
+    const pCode = String(p.patientCode || "").trim().toLowerCase();
+    const pId = String(p.patientId || "").trim().toLowerCase();
+    const pName = String(p.name || "").trim().toLowerCase();
+    return (code && pCode === code) || (pid && pId === pid) || (name && pName === name);
+  });
+  return String(patient?.mobile || "").trim() || "—";
+};
 
 const parseDateTime = (value: string) => {
   const trimmed = value.trim();
   if (!trimmed) return null;
   const dtLocal = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})T([0-1]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/);
   if (dtLocal) {
+    const year = Number(dtLocal[1]);
+    const month = Number(dtLocal[2]);
+    const day = Number(dtLocal[3]);
     const d = new Date(
-      Number(dtLocal[1]),
-      Number(dtLocal[2]) - 1,
-      Number(dtLocal[3]),
+      year,
+      month - 1,
+      day,
       Number(dtLocal[4]),
       Number(dtLocal[5]),
       Number(dtLocal[6] || 0)
     );
     if (Number.isNaN(d.getTime())) return null;
+    if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) return null;
     return d;
   }
 
@@ -205,36 +246,48 @@ const parseDateTime = (value: string) => {
 
   const dt24 = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})\s+([0-1]\d|2[0-3]):([0-5]\d):([0-5]\d)$/);
   if (dt24) {
+    const year = Number(dt24[1]);
+    const month = Number(dt24[2]);
+    const day = Number(dt24[3]);
     const d = new Date(
-      Number(dt24[1]),
-      Number(dt24[2]) - 1,
-      Number(dt24[3]),
+      year,
+      month - 1,
+      day,
       Number(dt24[4]),
       Number(dt24[5]),
       Number(dt24[6])
     );
     if (Number.isNaN(d.getTime())) return null;
+    if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) return null;
     return d;
   }
 
   const dt24NoSec = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})\s+([0-1]\d|2[0-3]):([0-5]\d)$/);
   if (dt24NoSec) {
+    const year = Number(dt24NoSec[1]);
+    const month = Number(dt24NoSec[2]);
+    const day = Number(dt24NoSec[3]);
     const d = new Date(
-      Number(dt24NoSec[1]),
-      Number(dt24NoSec[2]) - 1,
-      Number(dt24NoSec[3]),
+      year,
+      month - 1,
+      day,
       Number(dt24NoSec[4]),
       Number(dt24NoSec[5]),
       0
     );
     if (Number.isNaN(d.getTime())) return null;
+    if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) return null;
     return d;
   }
 
   const dateOnly = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (dateOnly) {
-    const d = new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]), 0, 0, 0);
+    const year = Number(dateOnly[1]);
+    const month = Number(dateOnly[2]);
+    const day = Number(dateOnly[3]);
+    const d = new Date(year, month - 1, day, 0, 0, 0);
     if (Number.isNaN(d.getTime())) return null;
+    if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) return null;
     return d;
   }
   return null;
@@ -244,6 +297,12 @@ const normalizeDateTime = (value: string | undefined) => {
   if (!value) return "";
   const parsed = parseDateTime(String(value));
   return parsed ? formatDateTime12(parsed) : "";
+};
+
+const formatDateTimeForTable = (value: string | undefined) => {
+  if (!value) return "—";
+  const parsed = parseDateTime(String(value));
+  return parsed ? formatDateTime12NoSeconds(parsed) : String(value);
 };
 
 const normalizeDateTimeInput = (value: string | undefined) => {
@@ -482,7 +541,7 @@ const IPD = () => {
           address: (r as any).address || "",
           location: r.location || "",
           admission_date: normalizeDateTime(r.admission_date) || nowDateTime12(),
-          expected_discharge: normalizeDateTime(r.expected_discharge),
+          expected_discharge: normalizeDateTime((r as any).dischaged_date || (r as any).discharged_date || r.expected_discharge),
           status: r.status || "Admitted",
           payment_status: r.payment_status || "Unpaid",
           notes: r.notes || "",
@@ -502,6 +561,28 @@ const IPD = () => {
     void loadReferenceData();
     void loadIpdFromDb();
   }, []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.altKey &&
+        !event.ctrlKey &&
+        !event.shiftKey &&
+        !event.metaKey &&
+        event.key.toLowerCase() === "a"
+      ) {
+        event.preventDefault();
+        if (submitting) return;
+        setEditingId(null);
+        setPrefilledPatientLocked(false);
+        setPatientLookup("");
+        setForm({ ...emptyForm });
+        setOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [submitting]);
 
   const refreshAdmissions = async () => {
     setLoadingAdmissions(true);
@@ -523,7 +604,7 @@ const IPD = () => {
         address: (r as any).address || "",
         location: r.location || "",
         admission_date: normalizeDateTime(r.admission_date) || nowDateTime12(),
-        expected_discharge: normalizeDateTime(r.expected_discharge),
+        expected_discharge: normalizeDateTime((r as any).dischaged_date || (r as any).discharged_date || r.expected_discharge),
         status: r.status || "Admitted",
         payment_status: r.payment_status || "Unpaid",
         notes: r.notes || "",
@@ -604,7 +685,7 @@ const IPD = () => {
     }
   };
 
-  const handleNotesEnterSubmit = (event: KeyboardEvent<HTMLInputElement>) => {
+  const handleNotesEnterSubmit = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (editingId) return;
     if (event.key !== "Enter" || event.shiftKey || event.defaultPrevented) return;
     event.preventDefault();
@@ -810,19 +891,38 @@ Pollachi-642001.
     );
   });
 
-  const doctorWiseStats = useMemo(() => {
-    const sourceDoctors = doctors.length
-      ? doctors
-      : doctorOptions.map((name) => ({ id: name, name }));
+  const ipdDoctorSummary = useMemo(() => {
+    const today = todayISOInIST();
+    const todayDate = new Date(`${today}T00:00:00`);
+    const thirtyDaysAgo = new Date(todayDate);
+    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 29);
+    const isWithinLast30Days = (value?: string) => {
+      const d = dateOnly(value);
+      if (!d) return false;
+      const dt = new Date(`${d}T00:00:00`);
+      return dt >= thirtyDaysAgo && dt <= todayDate;
+    };
+    const sourceDoctors = doctors.length ? doctors : doctorOptions.map((name) => ({ id: name, name }));
     return sourceDoctors.map((doc) => {
+      const docName = String(doc.name || "").trim().toLowerCase();
       const doctorAdmissions = admissions.filter(
-        (a) => (a.treating_doctor || "").trim().toLowerCase() === (doc.name || "").trim().toLowerCase()
+        (a) => String(a.treating_doctor || "").trim().toLowerCase() === docName
       );
+      const totalAdmissionsLast30Days = doctorAdmissions.filter((a) => isWithinLast30Days(a.admission_date)).length;
+      const admittedToday = doctorAdmissions.filter((a) => dateOnly(a.admission_date) === today).length;
+      const dischargedToday = doctorAdmissions.filter((a) => {
+        const status = String(a.status || "").trim().toLowerCase();
+        const dischargeDate = dateOnly(a.expected_discharge);
+        return status === "discharged" && dischargeDate === today;
+      }).length;
+
       return {
         id: doc.id || doc.name,
         name: doc.name,
-        admitted: doctorAdmissions.filter((a) => a.status === "Admitted").length,
-        discharged: doctorAdmissions.filter((a) => a.status === "Discharged").length,
+        total: totalAdmissionsLast30Days + dischargedToday,
+        totalAdmissionsLast30Days,
+        admittedToday,
+        dischargedToday,
       };
     });
   }, [admissions, doctors, doctorOptions]);
@@ -834,18 +934,21 @@ Pollachi-642001.
           className="grid gap-4"
           style={{ gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))" }}
         >
-          {doctorWiseStats.map((doctor) => (
+          {ipdDoctorSummary.map((doctor) => (
             <Card key={doctor.id}>
-              <CardContent className="p-4 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="font-semibold text-base">{doctor.name}</div>
-                  <div className="text-sm text-muted-foreground">
-                    Total - {doctor.admitted + doctor.discharged}
-                  </div>
+              <CardContent className="p-4 space-y-2">
+                <div className="font-semibold text-base">{doctor.name}</div>
+                <div className="flex items-center justify-between gap-3 text-sm">
+                  <span>Total</span><span className="font-medium">{doctor.total}</span>
                 </div>
-                <div className="space-y-1 text-sm">
-                  <div className="flex items-center justify-between gap-3"><span>Admitted</span><span className="font-medium">{doctor.admitted}</span></div>
-                  <div className="flex items-center justify-between gap-3"><span>Discharged</span><span className="font-medium">{doctor.discharged}</span></div>
+                <div className="flex items-center justify-between gap-3 text-sm">
+                  <span>Total Admissions</span><span className="font-medium">{doctor.totalAdmissionsLast30Days}</span>
+                </div>
+                <div className="flex items-center justify-between gap-3 text-sm">
+                  <span>Admitted Today</span><span className="font-medium">{doctor.admittedToday}</span>
+                </div>
+                <div className="flex items-center justify-between gap-3 text-sm">
+                  <span>Discharged Today</span><span className="font-medium">{doctor.dischargedToday}</span>
                 </div>
               </CardContent>
             </Card>
@@ -856,7 +959,12 @@ Pollachi-642001.
       <div className="flex flex-col sm:flex-row gap-3 mb-4 items-start sm:items-center justify-between">
         <div className="relative w-full sm:w-72">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input placeholder="Search UHID, patient, ward..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" />
+          <Input
+            placeholder="Search UHID, patient, ward..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="pl-9"
+          />
         </div>
         <Dialog open={open} onOpenChange={(v) => (v ? setOpen(true) : closeDialog())}>
           <DialogTrigger asChild><Button><Plus className="h-4 w-4 mr-1" /> Admit Patient</Button></DialogTrigger>
@@ -955,36 +1063,39 @@ Pollachi-642001.
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>IPD ID</TableHead>
                   <TableHead>UHID</TableHead>
-                  <TableHead>Patient</TableHead>
-                  <TableHead>Address</TableHead>
+                  <TableHead>IPD ID</TableHead>
+                  <TableHead>Patient Name</TableHead>
+                  <TableHead>Age/Gender</TableHead>
+                  <TableHead>Mobile</TableHead>
                   <TableHead>Ward / Bed</TableHead>
                   <TableHead>Diagnosis</TableHead>
                   <TableHead>Doctor</TableHead>
                   <TableHead>Admitted</TableHead>
                   <TableHead>Discharged</TableHead>
-                  <TableHead>Status</TableHead>
+                  <TableHead>IPD Status</TableHead>
+                  <TableHead>Payment Status</TableHead>
                   <TableHead className="w-28">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {filtered.map((a) => (
                   <TableRow key={a.id}>
-                    <TableCell>{a.id || "—"}</TableCell>
                     <TableCell>{a.uhid || "—"}</TableCell>
+                    <TableCell>{a.id || "—"}</TableCell>
                     <TableCell className="font-medium">{a.patient_name}</TableCell>
-                    <TableCell>{a.address || "—"}</TableCell>
+                    <TableCell>{formatAgeGender(a.age, a.gender)}</TableCell>
+                    <TableCell>{getAdmissionMobile(a, patients)}</TableCell>
                     <TableCell><Badge variant="secondary" className={wardColor(a.ward)}>{a.ward}</Badge>{a.bed_number && <span className="ml-1 text-xs text-muted-foreground">{a.bed_number}</span>}</TableCell>
                     <TableCell className="max-w-[180px] truncate">{a.diagnosis || "—"}</TableCell>
                     <TableCell>{a.treating_doctor}</TableCell>
-                    <TableCell>{a.admission_date}</TableCell>
-                    <TableCell>{a.expected_discharge || "—"}</TableCell>
+                    <TableCell>{formatDateTimeForTable(a.admission_date)}</TableCell>
+                    <TableCell>{formatDateTimeForTable(a.expected_discharge)}</TableCell>
                     <TableCell>
-                      <div className="flex items-center gap-2">
-                        <Badge className={statusColor(a.status)}>{a.status}</Badge>
-                        <Badge className={paymentStatusColor(a.payment_status)}>{a.payment_status || "Unpaid"}</Badge>
-                      </div>
+                      <Badge className={statusColor(a.status)}>{a.status}</Badge>
+                    </TableCell>
+                    <TableCell>
+                      <Badge className={paymentStatusColor(a.payment_status)}>{a.payment_status || "Unpaid"}</Badge>
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center gap-1">

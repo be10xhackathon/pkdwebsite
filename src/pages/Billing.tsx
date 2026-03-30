@@ -66,6 +66,8 @@ type BillLine = {
   unit_price: number;
   gst: number;
   discount_amount: number;
+  dr_amount: number;
+  nh_amount: number;
   amount: number;
 };
 
@@ -87,6 +89,8 @@ type BillDetailRow = {
   item_status?: string;
   performed_at?: string | null;
   remarks?: string | null;
+  dr_amount?: string | number;
+  nh_amount?: string | number;
 };
 
 type BillMasterRow = {
@@ -103,6 +107,9 @@ type BillMasterRow = {
   round_off?: string | number;
   discount_amount?: string | number;
   advance_payment?: string | number;
+  dr_total?: string | number;
+  dr_toal?: string | number;
+  nh_total?: string | number;
   paid_amount?: string | number;
   payment_mode?: string | null;
   insurance_provider?: string | null;
@@ -439,6 +446,8 @@ const Billing = () => {
         gst,
         discount_amount: discount,
         amount: Number(d.line_total || computeLineTotal(qty, unitPrice, gst, discount)),
+        dr_amount: Number(d.dr_amount || 0) || 0,
+        nh_amount: Number(d.nh_amount || Math.max(0, Number(d.line_total || 0) - Number(d.dr_amount || 0))) || 0,
       };
     });
     setBillingLines(lines);
@@ -453,7 +462,10 @@ const Billing = () => {
         next.qty = Math.max(0, Math.trunc(Number(next.qty || 0)));
         next.gst = Math.max(0, Math.trunc(Number(next.gst || 0)));
         const amount = computeLineTotal(next.qty, next.unit_price, next.gst, next.discount_amount);
-        return { ...next, amount };
+        const drAmount = Math.max(0, Number(next.dr_amount || 0));
+        const safeDrAmount = Math.min(drAmount, amount);
+        const nhAmount = Math.max(0, amount - safeDrAmount);
+        return { ...next, amount, dr_amount: safeDrAmount, nh_amount: nhAmount };
       })
     );
   };
@@ -468,13 +480,32 @@ const Billing = () => {
         const unitPrice = Math.max(0, Number(line.unit_price || 0));
         const safeAmount = Math.max(0, Number(enteredAmount || 0));
         const derivedDiscount = computeDiscountFromAmount(qty, unitPrice, gst, safeAmount);
+        const drAmount = Math.max(0, Number(line.dr_amount || 0));
+        const safeDrAmount = Math.min(drAmount, safeAmount);
+        const nhAmount = Math.max(0, safeAmount - safeDrAmount);
         return {
           ...line,
           qty,
           gst,
           discount_amount: derivedDiscount,
+          dr_amount: safeDrAmount,
+          nh_amount: nhAmount,
           amount: safeAmount,
         };
+      })
+    );
+  };
+
+  const updateLineDrAmount = (index: number, enteredDrAmount: number) => {
+    setHasBillingChanges(true);
+    setBillingLines((prev) =>
+      prev.map((line, i) => {
+        if (i !== index) return line;
+        const amount = Math.max(0, Number(line.amount || 0));
+        const drAmount = Math.max(0, Number(enteredDrAmount || 0));
+        const safeDrAmount = Math.min(drAmount, amount);
+        const nhAmount = Math.max(0, amount - safeDrAmount);
+        return { ...line, dr_amount: safeDrAmount, nh_amount: nhAmount };
       })
     );
   };
@@ -558,6 +589,8 @@ const Billing = () => {
         gst,
         discount_amount: discountAmount,
         amount: computeLineTotal(qty, unitPrice, gst, discountAmount),
+        dr_amount: 0,
+        nh_amount: 0,
       },
     ]);
     const focusIndex = billingLines.length;
@@ -571,6 +604,24 @@ const Billing = () => {
   };
 
   const totalAmount = useMemo(() => billingLines.reduce((sum, line) => sum + line.amount, 0), [billingLines]);
+  const drAmountTotal = useMemo(
+    () => billingLines.reduce((sum, line) => sum + (Number(line.dr_amount || 0) || 0), 0),
+    [billingLines]
+  );
+  const nhAmountTotal = useMemo(
+    () => billingLines.reduce((sum, line) => sum + (Number(line.nh_amount || 0) || 0), 0),
+    [billingLines]
+  );
+  const drAmountTotalForFrame = useMemo(() => {
+    if (!selectedBill) return drAmountTotal;
+    const raw = (selectedBill.dr_total ?? selectedBill.dr_toal);
+    return Math.max(0, Number(raw ?? drAmountTotal) || 0);
+  }, [selectedBill, drAmountTotal]);
+  const nhAmountTotalForFrame = useMemo(() => {
+    if (!selectedBill) return nhAmountTotal;
+    const raw = selectedBill.nh_total;
+    return Math.max(0, Number(raw ?? nhAmountTotal) || 0);
+  }, [selectedBill, nhAmountTotal]);
   const totalPayableRaw = useMemo(() => {
     const billLevelDiscount = Number(extraDiscount) || 0;
     const paid = Number(paidAmount) || 0;
@@ -748,6 +799,8 @@ const Billing = () => {
               unit_price: Number(preferredService.fee_amount || 0) || 0,
               gst: Number(preferredService.gst || 0) || 0,
               discount_amount: 0,
+              dr_amount: 0,
+              nh_amount: 0,
               amount: computeLineTotal(
                 1,
                 Number(preferredService.fee_amount || 0) || 0,
@@ -818,6 +871,9 @@ const Billing = () => {
       advance_amount: Number(advanceAmount) || 0,
       advance_payment: Number(advanceAmount) || 0,
       discount_amount: Number(extraDiscount) || 0,
+      dr_total: Number(drAmountTotal) || 0,
+      dr_toal: Number(drAmountTotal) || 0,
+      nh_total: Number(nhAmountTotal) || 0,
       notes: billNotes || null,
       details: linesToSave.map((line) => ({
         service_id: line.service_id,
@@ -830,6 +886,8 @@ const Billing = () => {
         discount_amount: line.discount_amount,
         tax_percent: line.gst,
         tax_amount: 0,
+        dr_amount: Number(line.dr_amount || 0),
+        nh_amount: Number(line.nh_amount || 0),
         item_status: "Active",
         performed_at: billDate || null,
         remarks: line.description,
@@ -1023,13 +1081,15 @@ const Billing = () => {
         ? "IPD_BILL_LAYOUT"
         : "OPD_BILL_LAYOUT";
     const printBillHeading = isAdvanceOnlyPrint
-      ? "Initial Deposit Receipt"
+      ? "Advance Payment Receipt"
       : normalizedPrintBillType === "IPD"
         ? "FINAL BILL"
         : "OPD Payment Receipt";
     const isIpdLayout = normalizedPrintBillType === "IPD";
     const cashBillTopMargin = normalizedPrintBillType === "OPD" ? "2px" : "10px";
     const headerTopOffset = normalizedPrintBillType === "OPD" ? "-6px" : "0px";
+    const headerImageWidth = "44%";
+    const headerAddressLineHeight = "1.25";
     const printPageRule =
       normalizedPrintBillType === "OPD"
         ? "@page { size: A5 landscape; margin: 8mm; }"
@@ -1160,14 +1220,22 @@ const Billing = () => {
       .join("");
     const summaryRowsHtml = isAdvanceOnlyPrint
       ? `
-                  <tr>
-                    <td class="label">Initial Deposit</td>
-                    <td class="colon">:</td>
-                    <td class="value">${money(subtotalAmount)}</td>
+                  <tr class="summary-total-row">
+                    <td class="label"><strong>Initial Payment</strong></td>
+                    <td class="colon"><strong>:</strong></td>
+                    <td class="value"><strong>${money(subtotalAmount)}</strong></td>
+                  </tr>
+        `
+      : normalizedPrintBillType === "OPD"
+        ? `
+                  <tr class="summary-total-row">
+                    <td class="label"><strong>Total Amount</strong></td>
+                    <td class="colon"><strong>:</strong></td>
+                    <td class="value"><strong>${money(subtotalAmount)}</strong></td>
                   </tr>
         `
       : `
-                  <tr>
+                  <tr${isIpdLayout ? ` class="ipd-total-amount-row"` : ""}>
                     <td class="label">Total Amount</td>
                     <td class="colon">:</td>
                     <td class="value">${money(subtotalAmount)}</td>
@@ -1202,7 +1270,7 @@ const Billing = () => {
                     <td class="value">${money(balanceAmountValue)}</td>
                   </tr>
         `;
-    const billDetailsClass = isIpdLayout ? "bill-details ipd-details" : "bill-details";
+    const billDetailsClass = isIpdLayout ? "bill-details ipd-details" : "bill-details opd-details";
 
     const billDetailsHtml =
       normalizedPrintBillType === "IPD"
@@ -1210,48 +1278,32 @@ const Billing = () => {
             <div class="detail-row">
               <div class="detail-left">
                 <span class="detail-item">
-                  <span class="label"><strong>UHID</strong></span>
-                  <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(selectedPatientCode || "-")}</span>
-                </span>
-              </div>
-              <div class="detail-right">
-                <span class="detail-item">
                   <span class="label"><strong>Patient Name</strong></span>
                   <span class="colon"><strong>:</strong></span>
                   <span class="value">${escapeHtml(patientName)}</span>
                 </span>
               </div>
+              <div class="detail-right">
+                <span class="detail-item">
+                  <span class="label"><strong>UHID</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(selectedPatientCode || "-")}</span>
+                </span>
+              </div>
             </div>
             <div class="detail-row">
               <div class="detail-left">
-                <span class="detail-item">
-                  <span class="label"><strong>IPD No.</strong></span>
-                  <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(ipdNo)}</span>
-                </span>
-              </div>
-              <div class="detail-right">
                 <span class="detail-item">
                   <span class="label"><strong>Age/Gender</strong></span>
                   <span class="colon"><strong>:</strong></span>
                   <span class="value">${escapeHtml(ageGender)}</span>
                 </span>
               </div>
-            </div>
-            <div class="detail-row">
-              <div class="detail-left">
-                <span class="detail-item">
-                  <span class="label"><strong>Bill No.</strong></span>
-                  <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(billNoText)}</span>
-                </span>
-              </div>
               <div class="detail-right">
                 <span class="detail-item">
-                  <span class="label"><strong>Bill Date & Time</strong></span>
+                  <span class="label"><strong>IPD No.</strong></span>
                   <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(billDateTimeValue)}</span>
+                  <span class="value">${escapeHtml(ipdNo)}</span>
                 </span>
               </div>
             </div>
@@ -1265,41 +1317,25 @@ const Billing = () => {
               </div>
               <div class="detail-right">
                 <span class="detail-item">
+                  <span class="label"><strong>Bill No.</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(billNoText)}</span>
+                </span>
+              </div>
+            </div>
+            <div class="detail-row">
+              <div class="detail-left">
+                <span class="detail-item">
                   <span class="label"><strong>Address</strong></span>
                   <span class="colon"><strong>:</strong></span>
                   <span class="value">${escapeHtml(patientAddress)}</span>
                 </span>
               </div>
-            </div>
-            <div class="detail-row">
-              <div class="detail-left">
-                <span class="detail-item">
-                  <span class="label"><strong>Admission Date</strong></span>
-                  <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(admissionDateValue)}</span>
-                </span>
-              </div>
               <div class="detail-right">
                 <span class="detail-item">
-                  <span class="label"><strong>Discharge Date</strong></span>
+                  <span class="label"><strong>Bill Date & Time</strong></span>
                   <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(dischargeDateValue)}</span>
-                </span>
-              </div>
-            </div>
-            <div class="detail-row">
-              <div class="detail-left">
-                <span class="detail-item">
-                  <span class="label"><strong>Admission Room Type</strong></span>
-                  <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(roomTypeValue)}</span>
-                </span>
-              </div>
-              <div class="detail-right">
-                <span class="detail-item">
-                  <span class="label"><strong>Discharge Room Type</strong></span>
-                  <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(roomTypeValue)}</span>
+                  <span class="value">${escapeHtml(billDateTimeValue)}</span>
                 </span>
               </div>
             </div>
@@ -1313,9 +1349,9 @@ const Billing = () => {
               </div>
               <div class="detail-right">
                 <span class="detail-item">
-                  <span class="label"><strong>Primary Panel</strong></span>
+                  <span class="label"><strong>Admission Date</strong></span>
                   <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(primaryPanelValue)}</span>
+                  <span class="value">${escapeHtml(admissionDateValue)}</span>
                 </span>
               </div>
             </div>
@@ -1329,9 +1365,41 @@ const Billing = () => {
               </div>
               <div class="detail-right">
                 <span class="detail-item">
+                  <span class="label"><strong>Admission Room Type</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(roomTypeValue)}</span>
+                </span>
+              </div>
+            </div>
+            <div class="detail-row">
+              <div class="detail-left">
+                <span class="detail-item">
+                  <span class="label"><strong>Primary Panel</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(primaryPanelValue)}</span>
+                </span>
+              </div>
+              <div class="detail-right">
+                <span class="detail-item">
+                  <span class="label"><strong>Discharge Date</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(dischargeDateValue)}</span>
+                </span>
+              </div>
+            </div>
+            <div class="detail-row">
+              <div class="detail-left">
+                <span class="detail-item">
                   <span class="label"><strong>Insurance Claim No.</strong></span>
                   <span class="colon"><strong>:</strong></span>
                   <span class="value">${escapeHtml(insuranceClaimNoValue)}</span>
+                </span>
+              </div>
+              <div class="detail-right">
+                <span class="detail-item">
+                  <span class="label"><strong>Discharge Room Type</strong></span>
+                  <span class="colon"><strong>:</strong></span>
+                  <span class="value">${escapeHtml(roomTypeValue)}</span>
                 </span>
               </div>
             </div>
@@ -1340,25 +1408,25 @@ const Billing = () => {
             <div class="detail-row">
               <div class="detail-left">
                 <span class="detail-item">
-                  <span class="label"><strong>Bill No.</strong></span>
+                  <span class="label"><strong>Patient Name</strong></span>
                   <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(billNoText)}</span>
+                  <span class="value">${escapeHtml(patientName)}</span>
                 </span>
               </div>
               <div class="detail-right">
                 <span class="detail-item">
-                  <span class="label"><strong>Age/Gender</strong></span>
+                  <span class="label"><strong>Bill No.</strong></span>
                   <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(ageGender)}</span>
+                  <span class="value">${escapeHtml(billNoText)}</span>
                 </span>
               </div>
             </div>
             <div class="detail-row">
               <div class="detail-left">
                 <span class="detail-item">
-                  <span class="label"><strong>Patient Name</strong></span>
+                  <span class="label"><strong>Age/Gender</strong></span>
                   <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(patientName)}</span>
+                  <span class="value">${escapeHtml(ageGender)}</span>
                 </span>
               </div>
               <div class="detail-right">
@@ -1388,9 +1456,9 @@ const Billing = () => {
             <div class="detail-row">
               <div class="detail-left">
                 <span class="detail-item">
-                  <span class="label"><strong>Consultant</strong></span>
+                  <span class="label"><strong>Address</strong></span>
                   <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(consultant)}</span>
+                  <span class="value">${escapeHtml(patientAddress)}</span>
                 </span>
               </div>
               <div class="detail-right">
@@ -1404,9 +1472,9 @@ const Billing = () => {
             <div class="detail-row">
               <div class="detail-left">
                 <span class="detail-item">
-                  <span class="label"><strong>Address</strong></span>
+                  <span class="label"><strong>Consultant Name</strong></span>
                   <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(patientAddress)}</span>
+                  <span class="value">${escapeHtml(consultant)}</span>
                 </span>
               </div>
               <div class="detail-right"></div>
@@ -1425,9 +1493,9 @@ const Billing = () => {
             html, body { margin: 0; padding: 0; }
             body { font-family: "Courier New", Courier, monospace; padding: 12px; color: #000; ${printScaleRule} }
             .bill-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-top: ${headerTopOffset}; }
-            .header-image-wrap { width: 50%; min-width: 50%; text-align: left; }
+            .header-image-wrap { width: ${headerImageWidth}; min-width: ${headerImageWidth}; text-align: left; }
             .header-image { display: block; width: 100%; height: auto; object-fit: contain; }
-            .hospital-address { margin: 0; font-size: 13px; line-height: 1.4; text-align: right; color: #6b7280; white-space: pre-line; }
+            .hospital-address { margin: 0; font-size: 13px; line-height: ${headerAddressLineHeight}; text-align: right; color: #6b7280; white-space: pre-line; }
             .hospital-address strong { font-weight: 700; }
             .cash-bill { margin: ${cashBillTopMargin} 0 6px; text-align: center; font-family: "Courier New", Courier, monospace; font-size: 18px; font-weight: 700; }
             .header-line { border: 0; border-top: 1px solid #9ca3af; margin: 0 0 14px; }
@@ -1443,6 +1511,14 @@ const Billing = () => {
             .detail-right .detail-item .label { text-align: right; }
             .detail-right .detail-item .colon { text-align: center; width: 12px; }
             .detail-right .detail-item .value { text-align: right; min-width: 0; white-space: nowrap; padding-left: 2px; }
+            .opd-details .detail-row { justify-content: center; gap: 24px; }
+            .opd-details .detail-left,
+            .opd-details .detail-right { flex: 0 0 46%; max-width: 46%; min-width: 0; text-align: left; }
+            .opd-details .detail-item,
+            .opd-details .detail-right .detail-item { grid-template-columns: 140px 12px 1fr; justify-content: start; align-items: baseline; }
+            .opd-details .detail-right .detail-item .label { text-align: left; }
+            .opd-details .detail-right .detail-item .colon { text-align: center; }
+            .opd-details .detail-right .detail-item .value { text-align: left; white-space: nowrap; }
             .ipd-details .detail-row { justify-content: center; gap: 24px; }
             .ipd-details .detail-left,
             .ipd-details .detail-right { flex: 0 0 46%; max-width: 46%; min-width: 0; text-align: left; }
@@ -1462,6 +1538,8 @@ const Billing = () => {
             .summary-table .label { width: 190px; text-align: right; font-weight: 700; }
             .summary-table .colon { width: 12px; text-align: center; font-weight: 700; }
             .summary-table .value { width: 178px; text-align: right; }
+            .summary-table .summary-total-row td { font-size: 15px; font-weight: 700; }
+            .summary-table .ipd-total-amount-row td { font-size: 15px; font-weight: 700; }
             .summary-line { border: 0; border-top: 1px solid #9ca3af; margin: 8px 0; }
             .billed-by { margin-top: 16px; font-size: 13px; color: #000; text-align: right; }
             table { width: 100%; border-collapse: collapse; margin-top: 8px; }
@@ -1478,7 +1556,6 @@ const Billing = () => {
             </div>
             <div class="hospital-address">77, Mahatma Gandhi Mandapam Street
 Pollachi-642001.
-
 <strong>Phone:</strong> 04259-226848
 <strong>Mobile:</strong> 72005-16848</div>
           </div>
@@ -1604,8 +1681,8 @@ Pollachi-642001.
       toast({ title: "Invalid Advance Amount", description: "Advance Amount must be greater than 0.", variant: "destructive" });
       return;
     }
-    // Explicitly bypass Print Bill save/confirm flow and print using OPD bill layout.
-    printBill(selectedBill, { forceBillType: "OPD", advanceOnly: true, advanceAmount: adv });
+    // Explicitly bypass Print Bill save/confirm flow and print using IPD bill layout/header.
+    printBill(selectedBill, { forceBillType: "IPD", advanceOnly: true, advanceAmount: adv });
   };
 
   useEffect(() => {
@@ -1961,6 +2038,28 @@ Pollachi-642001.
                 />
               </div>
               <div className="space-y-1">
+                <Label>DR Amount Total</Label>
+                <p className="text-xs text-muted-foreground">Total of DR Amount from bill detail rows (read-only).</p>
+                <Input
+                  value={drAmountTotalForFrame.toFixed(2)}
+                  readOnly
+                  disabled
+                  className="bg-muted"
+                  aria-label="DR Amount Total (Read Only)"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label>NH Amount Total</Label>
+                <p className="text-xs text-muted-foreground">Total of NH Amount from bill detail rows (read-only).</p>
+                <Input
+                  value={nhAmountTotalForFrame.toFixed(2)}
+                  readOnly
+                  disabled
+                  className="bg-muted"
+                  aria-label="NH Amount Total (Read Only)"
+                />
+              </div>
+              <div className="space-y-1">
                 <Label>Payment Status</Label>
                 <p className="text-xs text-muted-foreground">Payment state based on bill/paid amount (read-only).</p>
                 <Input value={currentPaymentStatus} readOnly disabled aria-label="Payment Status (Read Only)" className="bg-muted" />
@@ -2029,6 +2128,14 @@ Pollachi-642001.
                     <TableHead className="text-right">
                       <div>Amount</div>
                       <div className="text-xs text-muted-foreground font-normal">Final line total</div>
+                    </TableHead>
+                    <TableHead className="text-right">
+                      <div>DR Amount</div>
+                      <div className="text-xs text-muted-foreground font-normal">Doctor share amount</div>
+                    </TableHead>
+                    <TableHead className="text-right">
+                      <div>NH Amount</div>
+                      <div className="text-xs text-muted-foreground font-normal">Nursing home share amount</div>
                     </TableHead>
                     <TableHead className="text-right">
                       <div>Delete</div>
@@ -2107,13 +2214,39 @@ Pollachi-642001.
                           className="h-8 text-right"
                         />
                       </TableCell>
+                      <TableCell>
+                        <Input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={line.dr_amount ?? 0}
+                          onChange={(e) => updateLineDrAmount(idx, Number(e.target.value) || 0)}
+                          onFocus={selectAllOnFocus}
+                          className="h-8 text-right"
+                        />
+                      </TableCell>
+                      <TableCell>
+                        <Input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={line.nh_amount ?? 0}
+                          disabled
+                          onFocus={selectAllOnFocus}
+                          className="h-8 text-right"
+                        />
+                      </TableCell>
                       <TableCell className="text-right">
                         <Button
                           type="button"
                           variant="ghost"
                           size="icon"
                           className="h-8 w-8 text-destructive"
-                          onClick={() => deleteDetailRow(idx)}
+                          onClick={() => {
+                            const ok = window.confirm(`Delete detail row ${idx + 1}?`);
+                            if (!ok) return;
+                            deleteDetailRow(idx);
+                          }}
                           aria-label={`Delete bill detail row ${idx + 1}`}
                           title="Delete row"
                         >
@@ -2125,12 +2258,12 @@ Pollachi-642001.
                 </TableBody>
                 <TableFooter>
                   <TableRow>
-                    <TableCell colSpan={7} className="font-semibold">Total Amount</TableCell>
+                    <TableCell colSpan={9} className="font-semibold">Total Amount</TableCell>
                     <TableCell className="text-right font-semibold">{money(totalAmount)}</TableCell>
                   </TableRow>
                   <TableRow>
-                    <TableCell colSpan={7} className="font-semibold">Total Payable</TableCell>
-                    <TableCell className="text-right font-semibold">{money(totalPayableInDetails)}</TableCell>
+                    <TableCell colSpan={9} className="font-bold text-[17px]">Total Payable</TableCell>
+                    <TableCell className="text-right font-bold text-[17px]">{money(totalPayableInDetails)}</TableCell>
                   </TableRow>
                 </TableFooter>
               </Table>

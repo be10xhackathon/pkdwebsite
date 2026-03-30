@@ -195,6 +195,25 @@ const Doctors = () => {
     });
   };
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.altKey &&
+        !event.ctrlKey &&
+        !event.shiftKey &&
+        !event.metaKey &&
+        event.key.toLowerCase() === "a"
+      ) {
+        event.preventDefault();
+        if (!canEditDoctors || addMutation.isPending) return;
+        setForm({ name: "", specialty: "", department: "", mobile: "", email: "" });
+        setOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [canEditDoctors, addMutation.isPending]);
+
   const openEditDialog = (doctor: Doctor) => {
     if (!canEditDoctors) return;
     setEditingId(doctor.id);
@@ -285,7 +304,13 @@ const Doctors = () => {
         <div className="flex flex-col sm:flex-row gap-3 justify-between">
           <div className="relative">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input placeholder="Search doctors..." disabled={!canEditDoctors} className="pl-9 w-full sm:w-72 bg-card border-border" value={search} onChange={(e) => setSearch(e.target.value)} />
+            <Input
+              placeholder="Search doctors..."
+              disabled={!canEditDoctors}
+              className="pl-9 w-full sm:w-72 bg-card border-border"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
           </div>
           <Dialog open={open} onOpenChange={(v) => setOpen(canEditDoctors ? v : false)}>
             <DialogTrigger asChild>

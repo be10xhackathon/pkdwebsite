@@ -1,11 +1,12 @@
 import { useState, useRef, useEffect } from "react";
-import { MessageCircle, X, Send, Bot, User, Paperclip, Mic, MicOff, Volume2, Square } from "lucide-react";
+import { MessageCircle, X, Send, Bot, User, Paperclip, Mic, MicOff, Volume2, Square, ShieldCheck, Stethoscope } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import ReactMarkdown from "react-markdown";
 import { toast } from "@/hooks/use-toast";
 
 type Message = { role: "user" | "assistant"; content: string };
 type Attachment = { name: string; content: string };
+type ChatApiResponse = { content?: string; mode?: string; model?: string; offline?: boolean };
 type RecognitionInstance = {
   continuous: boolean;
   interimResults: boolean;
@@ -17,6 +18,14 @@ type RecognitionInstance = {
   stop: () => void;
 };
 
+const QUICK_PROMPTS = [
+  "I have fever and body pain. What should I do?",
+  "What first aid should I do for a minor burn?",
+  "When should I go to emergency for chest pain?",
+  "What are common symptoms of dehydration?",
+  "How many OPD today?",
+];
+
 export function MedicalChatbot() {
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -25,6 +34,7 @@ export function MedicalChatbot() {
   const [attachment, setAttachment] = useState<Attachment | null>(null);
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
+  const [backendMode, setBackendMode] = useState("unknown");
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const recognitionRef = useRef<RecognitionInstance | null>(null);
@@ -80,73 +90,35 @@ export function MedicalChatbot() {
     let assistantSoFar = "";
 
     try {
-      const resp = await fetch(
-        `/api/medical-chat`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ messages: requestMessages }),
-        }
-      );
-
-      if (!resp.ok || !resp.body) {
-        const err = await resp.json().catch(() => ({ error: "Failed to connect" }));
-        throw new Error(err.error || "Failed to get response");
+      const payload = new URLSearchParams();
+      payload.set("question", text);
+      payload.set("messages_json", JSON.stringify(requestMessages));
+      const respRaw = await fetch("/api/medical-chat-v2.php", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+        },
+        body: payload.toString(),
+      });
+      const resp = (await respRaw.json().catch(() => ({}))) as ChatApiResponse;
+      if (!respRaw.ok) {
+        throw new Error((resp as any)?.message || `Request failed with status ${respRaw.status}`);
       }
-
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let textBuffer = "";
-      let streamDone = false;
-
-      while (!streamDone) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        textBuffer += decoder.decode(value, { stream: true });
-
-        let newlineIndex: number;
-        while ((newlineIndex = textBuffer.indexOf("\n")) !== -1) {
-          let line = textBuffer.slice(0, newlineIndex);
-          textBuffer = textBuffer.slice(newlineIndex + 1);
-
-          if (line.endsWith("\r")) line = line.slice(0, -1);
-          if (line.startsWith(":") || line.trim() === "") continue;
-          if (!line.startsWith("data: ")) continue;
-
-          const jsonStr = line.slice(6).trim();
-          if (jsonStr === "[DONE]") {
-            streamDone = true;
-            break;
-          }
-
-          try {
-            const parsed = JSON.parse(jsonStr);
-            const content = parsed.choices?.[0]?.delta?.content as string | undefined;
-            if (content) {
-              assistantSoFar += content;
-              setMessages((prev) => {
-                const last = prev[prev.length - 1];
-                if (last?.role === "assistant") {
-                  return prev.map((m, i) =>
-                    i === prev.length - 1 ? { ...m, content: assistantSoFar } : m
-                  );
-                }
-                return [...prev, { role: "assistant", content: assistantSoFar }];
-              });
-            }
-          } catch {
-            textBuffer = line + "\n" + textBuffer;
-            break;
-          }
-        }
+      assistantSoFar = String(resp?.content || "").trim() || "No response.";
+      if (resp?.mode) {
+        setBackendMode(String(resp.mode));
+      } else if (resp?.offline) {
+        setBackendMode("offline");
+      } else {
+        setBackendMode("unknown");
       }
+      setMessages((prev) => [...prev, { role: "assistant", content: assistantSoFar }]);
     } catch (e: any) {
       setMessages((prev) => [
         ...prev,
         { role: "assistant", content: `Sorry, something went wrong: ${e.message}` },
       ]);
+      setBackendMode("error");
     } finally {
       setIsLoading(false);
     }
@@ -217,23 +189,48 @@ export function MedicalChatbot() {
 
       {/* Chat Window */}
       {open && (
-        <div className="fixed bottom-24 right-6 z-50 flex h-[500px] w-[380px] flex-col rounded-2xl border bg-card shadow-2xl overflow-hidden animate-in slide-in-from-bottom-4">
+        <div className="fixed bottom-24 right-6 z-50 flex h-[560px] w-[420px] flex-col rounded-2xl border border-slate-300 bg-card shadow-2xl overflow-hidden animate-in slide-in-from-bottom-4">
           {/* Header */}
-          <div className="flex items-center gap-3 bg-primary px-4 py-3">
-            <Bot className="h-6 w-6 text-primary-foreground" />
-            <div>
-              <p className="text-sm font-semibold text-primary-foreground">Medical Assistant</p>
-              <p className="text-xs text-primary-foreground/70">Ask any health question</p>
+          <div className="border-b bg-slate-800 px-4 py-3 text-slate-50">
+            <div className="flex items-center gap-3">
+              <div className="flex h-9 w-9 items-center justify-center rounded-full bg-cyan-100/15 ring-1 ring-cyan-200/30">
+                <Stethoscope className="h-5 w-5 text-cyan-100" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold leading-tight">Clinical AI Assistant</p>
+                <p className="text-xs text-slate-300">Evidence-oriented support for OPD/IPD workflows</p>
+              </div>
+            </div>
+            <div className="mt-2 flex items-center gap-2 text-[11px] text-slate-300">
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span>For clinical support only. Not a replacement for physician judgment.</span>
             </div>
           </div>
 
           {/* Messages */}
           <div ref={scrollRef} className="flex-1 overflow-y-auto p-4 space-y-3">
             {messages.length === 0 && (
-              <div className="flex flex-col items-center justify-center h-full text-center text-muted-foreground">
-                <Bot className="h-10 w-10 mb-3 opacity-40" />
-                <p className="text-sm font-medium">How can I help you today?</p>
-                <p className="text-xs mt-1">Ask about symptoms, medications, or general health</p>
+              <div className="flex flex-col items-start justify-center h-full rounded-xl border bg-slate-50 p-4 text-slate-700">
+                <div className="mb-2 flex items-center gap-2">
+                  <Bot className="h-5 w-5 text-slate-600" />
+                  <p className="text-sm font-semibold">Start a clinical conversation</p>
+                </div>
+                <p className="text-xs leading-relaxed text-slate-600">
+                  You can ask for differential pointers, care plan drafts, discharge summary structure,
+                  and medication counseling templates.
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {QUICK_PROMPTS.map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      onClick={() => setInput(prompt)}
+                      className="rounded-full border border-slate-300 bg-white px-3 py-1 text-[11px] text-slate-700 hover:bg-slate-100"
+                    >
+                      {prompt}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
             {messages.map((msg, i) => (
@@ -268,6 +265,23 @@ export function MedicalChatbot() {
                         <Volume2 className="h-3.5 w-3.5 mr-1" />
                         Speak
                       </Button>
+                      {i === messages.length - 1 && (
+                        <div className="rounded-lg border bg-background/60 p-2">
+                          <p className="mb-1 text-[11px] font-medium text-muted-foreground">Common prompts</p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {QUICK_PROMPTS.map((prompt) => (
+                              <button
+                                key={`after-reply-${prompt}`}
+                                type="button"
+                                onClick={() => setInput(prompt)}
+                                className="rounded-full border border-slate-300 bg-white px-2.5 py-1 text-[10px] text-slate-700 hover:bg-slate-100"
+                              >
+                                {prompt}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     msg.content
@@ -359,7 +373,7 @@ export function MedicalChatbot() {
               <input
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="Type your question..."
+                placeholder="Ask a clinical question..."
                 className="flex-1 rounded-xl border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring"
                 disabled={isLoading}
               />
@@ -372,6 +386,9 @@ export function MedicalChatbot() {
                 <Send className="h-4 w-4" />
               </Button>
             </form>
+            <p className="mt-2 text-[11px] text-muted-foreground">
+              Tip: Include age, symptoms, vitals, duration, and current medications for better responses.
+            </p>
           </div>
         </div>
       )}

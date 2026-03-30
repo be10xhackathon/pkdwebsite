@@ -26,6 +26,9 @@ function ensure_opd_schema($pdo) {
   if (!table_exists($pdo, "opd_visits")) {
     throw new RuntimeException("opd_visits table not found.");
   }
+  if (!column_exists($pdo, "opd_visits", "visit_type")) {
+    $pdo->exec("ALTER TABLE opd_visits ADD COLUMN visit_type VARCHAR(50) NULL DEFAULT 'Consultation'");
+  }
 }
 
 function opd_id_column($pdo) {
@@ -60,6 +63,12 @@ function normalize_gender($value) {
   return in_array($value, $allowed, true) ? $value : "Male";
 }
 
+function normalize_visit_type($value) {
+  $allowed = ["Consultation", "Dressing", "Report Review"];
+  $v = trim((string)$value);
+  return in_array($v, $allowed, true) ? $v : "Consultation";
+}
+
 function normalize_date($value) {
   if (is_string($value) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $value)) return $value;
   return date("Y-m-d");
@@ -74,14 +83,20 @@ function token_base_for_date($visitDate) {
   return ((string)$visitDate === $today) ? 101 : 1;
 }
 
-function next_token_no($pdo, $visitDate) {
-  $stmt = $pdo->prepare(
-    "SELECT MAX(CAST(token_no AS UNSIGNED)) AS max_no
-     FROM opd_visits
-     WHERE visit_date = :visit_date
-       AND token_no REGEXP '^[0-9]+$'"
-  );
-  $stmt->execute([":visit_date" => $visitDate]);
+function next_token_no($pdo, $visitDate, $doctorName = "") {
+  $hasDoctorName = column_exists($pdo, "opd_visits", "doctor_name");
+  $doctor = trim((string)$doctorName);
+  $sql = "SELECT MAX(CAST(token_no AS UNSIGNED)) AS max_no
+          FROM opd_visits
+          WHERE visit_date = :visit_date
+            AND token_no REGEXP '^[0-9]+$'";
+  $params = [":visit_date" => $visitDate];
+  if ($hasDoctorName && $doctor !== "") {
+    $sql .= " AND LOWER(TRIM(doctor_name)) = LOWER(TRIM(:doctor_name))";
+    $params[":doctor_name"] = $doctor;
+  }
+  $stmt = $pdo->prepare($sql);
+  $stmt->execute($params);
   $row = $stmt->fetch(PDO::FETCH_ASSOC);
   $maxNo = (int)($row["max_no"] ?? 0);
   $next = $maxNo > 0 ? ($maxNo + 1) : 1;
@@ -97,22 +112,25 @@ function normalize_daily_tokens($pdo) {
     throw new RuntimeException("No OPD identifier column found.");
   }
 
+  $hasDoctorName = column_exists($pdo, "opd_visits", "doctor_name");
   $rows = $pdo->query(
-    "SELECT {$idColumn} AS id_value, visit_date
+    "SELECT {$idColumn} AS id_value, visit_date" . ($hasDoctorName ? ", doctor_name" : "") . "
      FROM opd_visits
      ORDER BY visit_date ASC, visit_time ASC, {$idColumn} ASC"
   )->fetchAll(PDO::FETCH_ASSOC);
 
-  $perDayCounter = [];
+  $perDateDoctorCounter = [];
   $maps = [];
   foreach ($rows as $row) {
     $id = isset($row["id_value"]) ? (string)$row["id_value"] : "";
     $visitDate = isset($row["visit_date"]) ? (string)$row["visit_date"] : date("Y-m-d");
-    if (!isset($perDayCounter[$visitDate])) {
-      $perDayCounter[$visitDate] = token_base_for_date($visitDate);
+    $doctor = $hasDoctorName ? trim((string)($row["doctor_name"] ?? "")) : "";
+    $counterKey = $visitDate . "|" . strtolower($doctor);
+    if (!isset($perDateDoctorCounter[$counterKey])) {
+      $perDateDoctorCounter[$counterKey] = token_base_for_date($visitDate);
     }
-    $newToken = str_pad((string)$perDayCounter[$visitDate], 3, "0", STR_PAD_LEFT);
-    $perDayCounter[$visitDate] += 1;
+    $newToken = str_pad((string)$perDateDoctorCounter[$counterKey], 3, "0", STR_PAD_LEFT);
+    $perDateDoctorCounter[$counterKey] += 1;
     $maps[] = ["id" => $id, "visit_date" => $visitDate, "new_token" => $newToken];
   }
 
@@ -152,7 +170,7 @@ function bill_master_consultant_column($pdo) {
   return null;
 }
 
-function latest_bill_status_map($pdo, $column, $values) {
+function latest_bill_status_map($pdo, $column, $values, $billType = null) {
   if (!table_exists($pdo, "bills_master")) return [];
   if (!column_exists($pdo, "bills_master", $column) || !column_exists($pdo, "bills_master", "payment_status")) return [];
   $clean = [];
@@ -163,9 +181,13 @@ function latest_bill_status_map($pdo, $column, $values) {
   $keys = array_keys($clean);
   if (!count($keys)) return [];
   $quoted = array_map(function ($v) use ($pdo) { return $pdo->quote($v); }, $keys);
+  $billTypeFilter = "";
+  if ($billType !== null && column_exists($pdo, "bills_master", "bill_type")) {
+    $billTypeFilter = " AND bill_type = " . $pdo->quote((string)$billType);
+  }
   $sql = "SELECT {$column} AS key_value, payment_status, bill_date, bill_id
           FROM bills_master
-          WHERE {$column} IN (" . implode(",", $quoted) . ")
+          WHERE {$column} IN (" . implode(",", $quoted) . ")" . $billTypeFilter . "
           ORDER BY bill_date DESC, bill_id DESC";
   $rows = $pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC);
   $map = [];
@@ -313,6 +335,8 @@ function create_bill_for_new_opd_visit($pdo, $patientCode, $opdId, $doctorName, 
   if (column_exists($pdo, "bills_detail", "tax_percent")) { $detailCols[] = "tax_percent"; $detailVals[] = ":tax_percent"; $detailParams[":tax_percent"] = $taxPercent; }
   if (column_exists($pdo, "bills_detail", "tax_amount")) { $detailCols[] = "tax_amount"; $detailVals[] = ":tax_amount"; $detailParams[":tax_amount"] = $taxAmount; }
   if (column_exists($pdo, "bills_detail", "GST")) { $detailCols[] = "GST"; $detailVals[] = ":gst"; $detailParams[":gst"] = $taxPercent; }
+  if (column_exists($pdo, "bills_detail", "dr_amount")) { $detailCols[] = "dr_amount"; $detailVals[] = ":dr_amount"; $detailParams[":dr_amount"] = 0; }
+  if (column_exists($pdo, "bills_detail", "nh_amount")) { $detailCols[] = "nh_amount"; $detailVals[] = ":nh_amount"; $detailParams[":nh_amount"] = $totalAmount; }
   if (column_exists($pdo, "bills_detail", "item_status")) { $detailCols[] = "item_status"; $detailVals[] = ":item_status"; $detailParams[":item_status"] = "Active"; }
   if (column_exists($pdo, "bills_detail", "performed_at")) { $detailCols[] = "performed_at"; $detailVals[] = ":performed_at"; $detailParams[":performed_at"] = $billDate; }
 
@@ -509,9 +533,16 @@ if ($method === "GET") {
     ensure_opd_schema($pdo);
     if ((string)($_GET["action"] ?? "") === "next_token") {
       $visitDate = normalize_date(isset($_GET["visit_date"]) ? (string)$_GET["visit_date"] : date("Y-m-d"));
+      $doctorName = trim((string)($_GET["doctor_name"] ?? ""));
+      if ($doctorName === "") {
+        http_response_code(400);
+        echo json_encode(["message" => "Missing field: doctor_name"]);
+        exit;
+      }
       echo json_encode([
         "visit_date" => $visitDate,
-        "token_no" => next_token_no($pdo, $visitDate),
+        "doctor_name" => $doctorName,
+        "token_no" => next_token_no($pdo, $visitDate, $doctorName),
       ]);
       exit;
     }
@@ -527,15 +558,22 @@ if ($method === "GET") {
     $idColumn = opd_id_column($pdo);
     $today = date("Y-m-d");
     $hasVisitDate = column_exists($pdo, "opd_visits", "visit_date");
+    $hasDoctorsTable = table_exists($pdo, "doctors");
+    $canJoinDoctors = $hasDoctorsTable && column_exists($pdo, "doctors", "name") && column_exists($pdo, "doctors", "id");
     $orderParts = [];
-    if ($hasVisitDate) $orderParts[] = "visit_date DESC";
-    if (column_exists($pdo, "opd_visits", "token_no")) $orderParts[] = "CAST(token_no AS UNSIGNED) ASC";
-    if (column_exists($pdo, "opd_visits", "visit_time")) $orderParts[] = "visit_time ASC";
-    if ($idColumn !== null) $orderParts[] = "{$idColumn} ASC";
+    if ($hasVisitDate) $orderParts[] = "v.visit_date DESC";
+    if ($canJoinDoctors) {
+      $orderParts[] = "CAST(COALESCE(NULLIF(TRIM(d.id), ''), '999999') AS UNSIGNED) ASC";
+      $orderParts[] = "LOWER(TRIM(v.doctor_name)) ASC";
+    } elseif (column_exists($pdo, "opd_visits", "doctor_name")) {
+      $orderParts[] = "LOWER(TRIM(v.doctor_name)) ASC";
+    }
+    if (column_exists($pdo, "opd_visits", "token_no")) $orderParts[] = "CAST(v.token_no AS UNSIGNED) ASC";
+    if (column_exists($pdo, "opd_visits", "visit_time")) $orderParts[] = "v.visit_time ASC";
+    if ($idColumn !== null) $orderParts[] = "v.{$idColumn} ASC";
     $orderBy = count($orderParts) > 0 ? implode(", ", $orderParts) : "1 ASC";
     $limit = isset($_GET["limit"]) ? max(1, min(1000, (int)$_GET["limit"])) : 500;
     $whereSql = $hasVisitDate ? "WHERE v.visit_date >= " . $pdo->quote($today) : "";
-    $whereSqlNoAlias = $hasVisitDate ? "WHERE visit_date >= " . $pdo->quote($today) : "";
     $hasPatientsTable = table_exists($pdo, "patients");
     $canJoinPatients = $hasPatientsTable && column_exists($pdo, "patients", "uhid");
 
@@ -555,12 +593,20 @@ if ($method === "GET") {
         "SELECT v.*, p.uhid AS linked_patient_uhid, p.name AS linked_patient_name, p.location AS linked_location
          FROM opd_visits v
          LEFT JOIN patients p ON {$joinOn}
+         " . ($canJoinDoctors ? "LEFT JOIN doctors d ON LOWER(TRIM(d.name)) = LOWER(TRIM(v.doctor_name))" : "") . "
          {$whereSql}
          ORDER BY {$orderBy}
          LIMIT {$limit}"
       )->fetchAll(PDO::FETCH_ASSOC);
     } else {
-      $rows = $pdo->query("SELECT * FROM opd_visits {$whereSqlNoAlias} ORDER BY {$orderBy} LIMIT {$limit}")->fetchAll(PDO::FETCH_ASSOC);
+      $rows = $pdo->query(
+        "SELECT v.*
+         FROM opd_visits v
+         " . ($canJoinDoctors ? "LEFT JOIN doctors d ON LOWER(TRIM(d.name)) = LOWER(TRIM(v.doctor_name))" : "") . "
+         {$whereSql}
+         ORDER BY {$orderBy}
+         LIMIT {$limit}"
+      )->fetchAll(PDO::FETCH_ASSOC);
     }
 
     $paymentById = [];
@@ -572,21 +618,27 @@ if ($method === "GET") {
         $idVal = isset($r[$idColumn]) ? trim((string)$r[$idColumn]) : "";
         if ($idVal !== "") $opdIds[] = $idVal;
       }
-      $paymentById = latest_bill_status_map($pdo, $linkCol, $opdIds);
+      $paymentById = latest_bill_status_map($pdo, $linkCol, $opdIds, "OPD");
     }
     if (column_exists($pdo, "bills_master", "uhid")) {
       $patientCodes = [];
       foreach ($rows as $r) {
         $pc = isset($r["uhid"]) ? trim((string)$r["uhid"]) : "";
+        if ($pc === "" && isset($r["linked_patient_uhid"])) {
+          $pc = trim((string)$r["linked_patient_uhid"]);
+        }
         if ($pc !== "") $patientCodes[] = $pc;
       }
-      $paymentByPatientCode = latest_bill_status_map($pdo, "uhid", $patientCodes);
+      $paymentByPatientCode = latest_bill_status_map($pdo, "uhid", $patientCodes, "OPD");
     }
 
     $out = [];
     foreach ($rows as $row) {
       $idValue = $idColumn !== null && isset($row[$idColumn]) ? (string)$row[$idColumn] : "";
       $pc = isset($row["uhid"]) ? trim((string)$row["uhid"]) : "";
+      if ($pc === "" && isset($row["linked_patient_uhid"])) {
+        $pc = trim((string)$row["linked_patient_uhid"]);
+      }
       $paymentStatus = "Unpaid";
       if ($idValue !== "" && isset($paymentById[$idValue])) {
         $paymentStatus = $paymentById[$idValue];
@@ -605,6 +657,7 @@ if ($method === "GET") {
         "age" => isset($row["age"]) ? (int)$row["age"] : 0,
         "gender" => isset($row["gender"]) ? (string)$row["gender"] : "Male",
         "doctor_name" => isset($row["doctor_name"]) ? (string)$row["doctor_name"] : "",
+        "visit_type" => isset($row["visit_type"]) ? normalize_visit_type((string)$row["visit_type"]) : "Consultation",
         "location" => isset($row["linked_location"]) && trim((string)$row["linked_location"]) !== ""
           ? (string)$row["linked_location"]
           : (isset($row["location"]) ? (string)$row["location"] : ""),
@@ -626,6 +679,46 @@ if ($method === "GET") {
 if ($method === "POST") {
   try {
     ensure_opd_schema($pdo);
+    if ((string)($_GET["action"] ?? "") === "promote_last_opd_bill_to_ipd") {
+      $body = read_json_body();
+      $uhid = trim((string)($body["uhid"] ?? ""));
+      if ($uhid === "") {
+        http_response_code(400);
+        echo json_encode(["message" => "Missing field: uhid"]);
+        exit;
+      }
+
+      if (!table_exists($pdo, "bills_master") || !column_exists($pdo, "bills_master", "uhid") || !column_exists($pdo, "bills_master", "bill_type")) {
+        echo json_encode(["ok" => true, "updated" => false, "reason" => "bills_master schema not available"]);
+        exit;
+      }
+
+      $latestStmt = $pdo->prepare(
+        "SELECT bill_id
+         FROM bills_master
+         WHERE uhid = :uhid
+           AND UPPER(TRIM(COALESCE(bill_type, ''))) = 'OPD'
+         ORDER BY bill_date DESC, bill_id DESC
+         LIMIT 1"
+      );
+      $latestStmt->execute([":uhid" => $uhid]);
+      $latest = $latestStmt->fetch(PDO::FETCH_ASSOC);
+      if (!$latest) {
+        echo json_encode(["ok" => true, "updated" => false, "reason" => "No OPD bill found for this UHID"]);
+        exit;
+      }
+
+      $billId = (int)($latest["bill_id"] ?? 0);
+      $upStmt = $pdo->prepare("UPDATE bills_master SET bill_type = 'IPD' WHERE bill_id = :bill_id");
+      $upStmt->execute([":bill_id" => $billId]);
+      echo json_encode([
+        "ok" => true,
+        "updated" => ((int)$upStmt->rowCount()) > 0,
+        "bill_id" => $billId,
+      ]);
+      exit;
+    }
+
     $body = read_json_body();
     if (!isset($body["uhid"]) || trim((string)$body["uhid"]) === "") {
       http_response_code(400); echo json_encode(["message" => "Missing field: uhid"]); exit;
@@ -662,10 +755,12 @@ if ($method === "POST") {
     if (column_exists($pdo, "opd_visits", "age")) { $columns[] = "age"; $values[] = ":age"; $params[":age"] = max(0, (int)($body["age"] ?? $patient["age"])); }
     if (column_exists($pdo, "opd_visits", "gender")) { $columns[] = "gender"; $values[] = ":gender"; $params[":gender"] = normalize_gender((string)($body["gender"] ?? $patient["gender"])); }
     if (column_exists($pdo, "opd_visits", "doctor_name")) { $columns[] = "doctor_name"; $values[] = ":doctor_name"; $params[":doctor_name"] = trim((string)$body["doctor_name"]); }
+    if (column_exists($pdo, "opd_visits", "visit_type")) { $columns[] = "visit_type"; $values[] = ":visit_type"; $params[":visit_type"] = normalize_visit_type((string)($body["visit_type"] ?? "Consultation")); }
     if (column_exists($pdo, "opd_visits", "location")) { $columns[] = "location"; $values[] = ":location"; $params[":location"] = isset($body["location"]) ? trim((string)$body["location"]) : $patient["location"]; }
     if (column_exists($pdo, "opd_visits", "visit_date")) { $columns[] = "visit_date"; $values[] = ":visit_date"; $params[":visit_date"] = normalize_date((string)($body["visit_date"] ?? date("Y-m-d"))); }
     $tokenDate = isset($params[":visit_date"]) ? (string)$params[":visit_date"] : date("Y-m-d");
-    $computedToken = next_token_no($pdo, $tokenDate);
+    $tokenDoctor = trim((string)($body["doctor_name"] ?? ""));
+    $computedToken = next_token_no($pdo, $tokenDate, $tokenDoctor);
     if (column_exists($pdo, "opd_visits", "visit_time")) { $columns[] = "visit_time"; $values[] = ":visit_time"; $params[":visit_time"] = trim((string)$body["visit_time"]); }
     if (column_exists($pdo, "opd_visits", "token_no")) { $columns[] = "token_no"; $values[] = ":token_no"; $params[":token_no"] = $computedToken; }
     if (column_exists($pdo, "opd_visits", "status")) { $columns[] = "status"; $values[] = ":status"; $params[":status"] = normalize_status((string)($body["status"] ?? "Waiting")); }
@@ -713,6 +808,7 @@ if ($method === "PUT") {
     if (column_exists($pdo, "opd_visits", "age")) { $setParts[] = "age = :age"; $params[":age"] = max(0, (int)($body["age"] ?? $patient["age"])); }
     if (column_exists($pdo, "opd_visits", "gender")) { $setParts[] = "gender = :gender"; $params[":gender"] = normalize_gender((string)($body["gender"] ?? $patient["gender"])); }
     if (column_exists($pdo, "opd_visits", "doctor_name")) { $setParts[] = "doctor_name = :doctor_name"; $params[":doctor_name"] = trim((string)($body["doctor_name"] ?? "")); }
+    if (column_exists($pdo, "opd_visits", "visit_type")) { $setParts[] = "visit_type = :visit_type"; $params[":visit_type"] = normalize_visit_type((string)($body["visit_type"] ?? "Consultation")); }
     if (column_exists($pdo, "opd_visits", "location")) { $setParts[] = "location = :location"; $params[":location"] = isset($body["location"]) ? trim((string)$body["location"]) : $patient["location"]; }
     if (column_exists($pdo, "opd_visits", "visit_date")) { $setParts[] = "visit_date = :visit_date"; $params[":visit_date"] = normalize_date((string)($body["visit_date"] ?? date("Y-m-d"))); }
     if (column_exists($pdo, "opd_visits", "visit_time")) { $setParts[] = "visit_time = :visit_time"; $params[":visit_time"] = trim((string)($body["visit_time"] ?? "")); }

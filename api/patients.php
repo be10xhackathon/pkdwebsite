@@ -56,8 +56,8 @@ function fallback_next_uhid(PDO $pdo): string {
      WHERE uhid REGEXP '^[A-Za-z]+-[0-9]+$'"
   );
   $row = $stmt->fetch(PDO::FETCH_ASSOC);
-  $maxNo = (int)($row["max_no"] ?? 5000);
-  $next = max(5000, $maxNo) + 1;
+  $maxNo = (int)($row["max_no"] ?? 999);
+  $next = max(999, $maxNo) + 1;
   return "PKD-" . str_pad((string)$next, 4, "0", STR_PAD_LEFT);
 }
 
@@ -544,11 +544,14 @@ if ($method === "GET") {
     $notesExpr = column_exists($pdo, "patients", "notes")
       ? "notes"
       : "NULL AS notes";
+    $emailExpr = column_exists($pdo, "patients", "email")
+      ? "email"
+      : "NULL AS email";
     $addressExpr = column_exists($pdo, "patients", "address")
       ? "address"
       : "location AS address";
     $stmt = $pdo->query(
-      "SELECT {$idExpr}, uhid, name, age, gender, mobile, location, {$addressExpr}, status, registered_date, initials, {$notesExpr}
+      "SELECT {$idExpr}, uhid, name, age, gender, mobile, {$emailExpr}, location, {$addressExpr}, status, registered_date, initials, {$notesExpr}
        FROM patients
        ORDER BY uhid DESC"
     );
@@ -584,16 +587,19 @@ if ($method === "POST") {
     }
     $gender = trim((string)($body["gender"] ?? "Male"));
     $mobile = trim((string)($body["mobile"] ?? ""));
+    $email = trim((string)($body["email"] ?? ""));
+    $address = trim((string)($body["address"] ?? ""));
     $status = trim((string)($body["status"] ?? "Outpatient"));
-    $registeredDate = trim((string)($body["registered_date"] ?? date("Y-m-d")));
+    $hasRegisteredDate = array_key_exists("registered_date", $body);
+    $registeredDate = trim((string)($body["registered_date"] ?? ""));
     $initials = trim((string)($body["initials"] ?? ""));
+    $hasEmail = column_exists($pdo, "patients", "email");
+    $hasAddress = column_exists($pdo, "patients", "address");
 
-    if ($hasNotes) {
-      $stmt = $pdo->prepare(
-        "INSERT INTO patients (uhid, name, age, gender, mobile, location, status, registered_date, initials, notes)
-         VALUES (:uhid, :name, :age, :gender, :mobile, :location, :status, :registered_date, :initials, :notes)"
-      );
-      $stmt->execute([
+    if ($hasNotes || $hasEmail || $hasAddress) {
+      $columns = ["uhid", "name", "age", "gender", "mobile", "location", "status", "registered_date", "initials"];
+      $values = [":uhid", ":name", ":age", ":gender", ":mobile", ":location", ":status", ":registered_date", ":initials"];
+      $params = [
         ":uhid" => $patientCode,
         ":name" => $name,
         ":age" => $age,
@@ -601,10 +607,29 @@ if ($method === "POST") {
         ":mobile" => $mobile !== "" ? $mobile : null,
         ":location" => $location,
         ":status" => $status !== "" ? $status : "Outpatient",
-        ":registered_date" => $registeredDate !== "" ? $registeredDate : date("Y-m-d"),
+        ":registered_date" => $registeredDate !== "" ? $registeredDate : date("Y-m-d H:i:s"),
         ":initials" => $initials !== "" ? $initials : null,
-        ":notes" => isset($body["notes"]) ? trim((string)$body["notes"]) : null,
-      ]);
+      ];
+      if ($hasEmail) {
+        $columns[] = "email";
+        $values[] = ":email";
+        $params[":email"] = $email !== "" ? $email : null;
+      }
+      if ($hasAddress) {
+        $columns[] = "address";
+        $values[] = ":address";
+        $params[":address"] = $address !== "" ? $address : null;
+      }
+      if ($hasNotes) {
+        $columns[] = "notes";
+        $values[] = ":notes";
+        $params[":notes"] = isset($body["notes"]) ? trim((string)$body["notes"]) : null;
+      }
+      $stmt = $pdo->prepare(
+        "INSERT INTO patients (" . implode(", ", $columns) . ")
+         VALUES (" . implode(", ", $values) . ")"
+      );
+      $stmt->execute($params);
     } else {
       $stmt = $pdo->prepare(
         "INSERT INTO patients (uhid, name, age, gender, mobile, location, status, registered_date, initials)
@@ -618,7 +643,7 @@ if ($method === "POST") {
         ":mobile" => $mobile !== "" ? $mobile : null,
         ":location" => $location,
         ":status" => $status !== "" ? $status : "Outpatient",
-        ":registered_date" => $registeredDate !== "" ? $registeredDate : date("Y-m-d"),
+        ":registered_date" => $registeredDate !== "" ? $registeredDate : date("Y-m-d H:i:s"),
         ":initials" => $initials !== "" ? $initials : null,
       ]);
     }
@@ -682,25 +707,25 @@ if ($method === "PUT") {
     $age = $parsedAge !== null ? $parsedAge : (int)($existingPatient["age"] ?? 0);
     $gender = trim((string)($body["gender"] ?? "Male"));
     $mobile = trim((string)($body["mobile"] ?? ""));
+    $email = trim((string)($body["email"] ?? ""));
+    $address = trim((string)($body["address"] ?? ""));
     $status = trim((string)($body["status"] ?? "Outpatient"));
-    $registeredDate = trim((string)($body["registered_date"] ?? date("Y-m-d")));
+    $registeredDate = trim((string)($body["registered_date"] ?? date("Y-m-d H:i:s")));
     $initials = trim((string)($body["initials"] ?? ""));
+    $hasEmail = column_exists($pdo, "patients", "email");
+    $hasAddress = column_exists($pdo, "patients", "address");
 
-    if ($hasNotes) {
-      $stmt = $pdo->prepare(
-        "UPDATE patients
-         SET name = :name,
-             age = :age,
-             gender = :gender,
-             mobile = :mobile,
-             location = :location,
-             status = :status,
-             registered_date = :registered_date,
-             initials = :initials,
-             notes = :notes
-         WHERE {$where}"
-      );
-      $stmt->execute([
+    if ($hasNotes || $hasEmail || $hasAddress) {
+      $setClauses = [
+        "name = :name",
+        "age = :age",
+        "gender = :gender",
+        "mobile = :mobile",
+        "location = :location",
+        "status = :status",
+        "initials = :initials",
+      ];
+      $params = [
         ":id" => $id,
         ":name" => $name,
         ":age" => $age,
@@ -708,10 +733,30 @@ if ($method === "PUT") {
         ":mobile" => $mobile !== "" ? $mobile : null,
         ":location" => $location,
         ":status" => $status !== "" ? $status : "Outpatient",
-        ":registered_date" => $registeredDate !== "" ? $registeredDate : date("Y-m-d"),
         ":initials" => $initials !== "" ? $initials : null,
-        ":notes" => isset($body["notes"]) ? trim((string)$body["notes"]) : null,
-      ]);
+      ];
+      if ($hasRegisteredDate && $registeredDate !== "") {
+        $setClauses[] = "registered_date = :registered_date";
+        $params[":registered_date"] = $registeredDate;
+      }
+      if ($hasEmail) {
+        $setClauses[] = "email = :email";
+        $params[":email"] = $email !== "" ? $email : null;
+      }
+      if ($hasAddress) {
+        $setClauses[] = "address = :address";
+        $params[":address"] = $address !== "" ? $address : null;
+      }
+      if ($hasNotes) {
+        $setClauses[] = "notes = :notes";
+        $params[":notes"] = isset($body["notes"]) ? trim((string)$body["notes"]) : null;
+      }
+      $stmt = $pdo->prepare(
+        "UPDATE patients
+         SET " . implode(", ", $setClauses) . "
+         WHERE {$where}"
+      );
+      $stmt->execute($params);
     } else {
       $stmt = $pdo->prepare(
         "UPDATE patients
@@ -721,11 +766,10 @@ if ($method === "PUT") {
              mobile = :mobile,
              location = :location,
              status = :status,
-             registered_date = :registered_date,
              initials = :initials
          WHERE {$where}"
       );
-      $stmt->execute([
+      $params = [
         ":id" => $id,
         ":name" => $name,
         ":age" => $age,
@@ -733,9 +777,24 @@ if ($method === "PUT") {
         ":mobile" => $mobile !== "" ? $mobile : null,
         ":location" => $location,
         ":status" => $status !== "" ? $status : "Outpatient",
-        ":registered_date" => $registeredDate !== "" ? $registeredDate : date("Y-m-d"),
         ":initials" => $initials !== "" ? $initials : null,
-      ]);
+      ];
+      if ($hasRegisteredDate && $registeredDate !== "") {
+        $stmt = $pdo->prepare(
+          "UPDATE patients
+           SET name = :name,
+               age = :age,
+               gender = :gender,
+               mobile = :mobile,
+               location = :location,
+               status = :status,
+               registered_date = :registered_date,
+               initials = :initials
+           WHERE {$where}"
+        );
+        $params[":registered_date"] = $registeredDate;
+      }
+      $stmt->execute($params);
     }
 
     if (function_exists("journal_activity")) {

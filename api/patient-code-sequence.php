@@ -13,11 +13,11 @@ function ensure_app_sequences_table(PDO $pdo): void {
 }
 
 function max_uhid_suffix(PDO $pdo): int {
-  $max = 5000;
+  $max = 999;
 
   $sources = [
+    // Patients is the master table for UHID sequence baseline.
     "SELECT MAX(CAST(SUBSTRING_INDEX(uhid, '-', -1) AS UNSIGNED)) AS n FROM patients WHERE uhid REGEXP '^(PT|PKD)-[0-9]+$'",
-    "SELECT MAX(CAST(SUBSTRING_INDEX(uhid, '-', -1) AS UNSIGNED)) AS n FROM appointments WHERE uhid REGEXP '^(PT|PKD)-[0-9]+$'",
   ];
 
   foreach ($sources as $sql) {
@@ -33,17 +33,6 @@ function max_uhid_suffix(PDO $pdo): int {
     }
   }
 
-  try {
-    $stmt = $pdo->query("SELECT MAX(CAST(SUBSTRING_INDEX(uhid, '-', -1) AS UNSIGNED)) AS n FROM patient_journal WHERE uhid REGEXP '^(PT|PKD)-[0-9]+$'");
-    $row = $stmt->fetch(PDO::FETCH_ASSOC);
-    $n = (int)($row["n"] ?? 0);
-    if ($n > $max) {
-      $max = $n;
-    }
-  } catch (Throwable $e) {
-    // patient_journal may not exist yet in some environments.
-  }
-
   return $max;
 }
 
@@ -57,8 +46,8 @@ function seed_uhid_sequence_if_needed(PDO $pdo): void {
   }
 
   $seed = max_uhid_suffix($pdo) + 1;
-  if ($seed < 5001) {
-    $seed = 5001;
+  if ($seed < 1000) {
+    $seed = 1000;
   }
 
   $insert = $pdo->prepare(
@@ -89,9 +78,16 @@ function next_uhid(PDO $pdo): string {
       throw new RuntimeException("uhid sequence row missing");
     }
 
+    $baseline = max_uhid_suffix($pdo) + 1;
+    if ($baseline < 1000) $baseline = 1000;
+
     $current = (int)$row["next_num"];
-    if ($current < 5001) {
-      $current = 5001;
+    if ($current < 1000) {
+      $current = 1000;
+    }
+    // Keep sequence aligned with Patients master baseline.
+    if ($current !== $baseline) {
+      $current = $baseline;
     }
 
     $update = $pdo->prepare("UPDATE app_sequences SET next_num = :next_num WHERE sequence_name = :name");

@@ -145,6 +145,9 @@ function normalize_detail_lines(array $details): array {
       ? max(0.0, to_number($line["tax_amount"], 0))
       : (($taxable * $taxPercent) / 100.0);
     $lineTotal = $taxable + $taxAmount;
+    $drAmount = max(0.0, to_number($line["dr_amount"] ?? null, 0));
+    $drAmount = min($drAmount, $lineTotal);
+    $nhAmount = max(0.0, to_number($line["nh_amount"] ?? null, $lineTotal - $drAmount));
 
     $normalized[] = [
       "line_no" => $idx + 1,
@@ -158,6 +161,8 @@ function normalize_detail_lines(array $details): array {
       "discount_amount" => $discountAmount,
       "tax_percent" => $taxPercent,
       "tax_amount" => $taxAmount,
+      "dr_amount" => $drAmount,
+      "nh_amount" => $nhAmount,
       "line_total" => $lineTotal,
       "item_status" => to_nullable_text($line["item_status"] ?? null) ?? "Active",
       "performed_at" => to_nullable_text($line["performed_at"] ?? null),
@@ -220,6 +225,12 @@ if ($method === "GET") {
     $advanceCol = column_exists($pdo, $masterTable, "advance_amount")
       ? "advance_amount"
       : (column_exists($pdo, $masterTable, "advance_payment") ? "advance_payment" : null);
+    $drTotalCol = column_exists($pdo, $masterTable, "dr_toal")
+      ? "dr_toal"
+      : (column_exists($pdo, $masterTable, "dr_total") ? "dr_total" : null);
+    $nhTotalCol = column_exists($pdo, $masterTable, "nh_total")
+      ? "nh_total"
+      : null;
     $legacyPatientCodeCol = column_exists($pdo, $masterTable, "patient_code") ? "patient_code" : null;
     $patientCodeExpr = $legacyPatientCodeCol
       ? "COALESCE(NULLIF(TRIM(bm.uhid), ''), NULLIF(TRIM(bm.{$legacyPatientCodeCol}), ''))"
@@ -251,6 +262,8 @@ if ($method === "GET") {
         bm.bill_date, bm.bill_type, bm.subtotal, bm.discount_amount, bm.taxable_amount, bm.tax_amount, bm.round_off,
         bm.total_amount, bm.paid_amount, bm.balance_amount, bm.payment_status, bm.payment_mode,
         " . ($advanceCol ? "bm.{$advanceCol} AS advance_payment" : "0 AS advance_payment") . ",
+        " . ($drTotalCol ? "bm.{$drTotalCol} AS dr_total" : "0 AS dr_total") . ",
+        " . ($nhTotalCol ? "bm.{$nhTotalCol} AS nh_total" : "0 AS nh_total") . ",
         bm.insurance_provider, bm.insurance_claim_no, bm.notes, bm.created_at, bm.updated_at,
         p.name AS patient_name
        FROM {$masterTable} bm
@@ -275,6 +288,8 @@ if ($method === "GET") {
         discount_amount,
         " . (column_exists($pdo, $detailTable, "tax_percent") ? "tax_percent" : (column_exists($pdo, $detailTable, "GST") ? "GST AS tax_percent" : "0 AS tax_percent")) . ",
         " . (column_exists($pdo, $detailTable, "tax_amount") ? "tax_amount" : "0 AS tax_amount") . ",
+        " . (column_exists($pdo, $detailTable, "dr_amount") ? "dr_amount" : "0 AS dr_amount") . ",
+        " . (column_exists($pdo, $detailTable, "nh_amount") ? "nh_amount" : "0 AS nh_amount") . ",
         line_total,
         " . (column_exists($pdo, $detailTable, "item_status") ? "item_status" : "'Active' AS item_status") . ",
         performed_at, remarks
@@ -326,6 +341,12 @@ if ($method === "POST" || $method === "PUT") {
     $advanceCol = column_exists($pdo, $masterTable, "advance_amount")
       ? "advance_amount"
       : (column_exists($pdo, $masterTable, "advance_payment") ? "advance_payment" : null);
+    $drTotalCol = column_exists($pdo, $masterTable, "dr_toal")
+      ? "dr_toal"
+      : (column_exists($pdo, $masterTable, "dr_total") ? "dr_total" : null);
+    $nhTotalCol = column_exists($pdo, $masterTable, "nh_total")
+      ? "nh_total"
+      : null;
 
     $idFromQuery = isset($_GET["id"]) ? (int)$_GET["id"] : 0;
     if ($method === "PUT" && $idFromQuery <= 0) {
@@ -385,6 +406,8 @@ if ($method === "POST" || $method === "PUT") {
     $paidAmount = max(0.0, to_number($body["paid_amount"] ?? null, 0));
     $advanceRaw = $body["advance_amount"] ?? ($body["advance_payment"] ?? null);
     $advancePayment = max(0.0, to_number($advanceRaw, 0));
+    $drTotal = max(0.0, to_number(($body["dr_total"] ?? ($body["dr_toal"] ?? null)), 0));
+    $nhTotal = max(0.0, to_number(($body["nh_total"] ?? null), 0));
     $balanceAmount = $totalAmount - $paidAmount - $advancePayment;
     $paymentStatus = to_nullable_text($body["payment_status"] ?? null);
     if (!$paymentStatus) {
@@ -470,6 +493,14 @@ if ($method === "POST" || $method === "PUT") {
         $masterCols[] = $advanceCol;
         $masterVals[] = ":advance_payment";
       }
+      if ($drTotalCol) {
+        $masterCols[] = $drTotalCol;
+        $masterVals[] = ":dr_total";
+      }
+      if ($nhTotalCol) {
+        $masterCols[] = $nhTotalCol;
+        $masterVals[] = ":nh_total";
+      }
 
       $insertMaster = $pdo->prepare(
         "INSERT INTO {$masterTable}
@@ -497,6 +528,8 @@ if ($method === "POST" || $method === "PUT") {
         ":notes" => to_nullable_text($body["notes"] ?? null),
       ];
       if ($advanceCol) $insertParams[":advance_payment"] = $advancePayment;
+      if ($drTotalCol) $insertParams[":dr_total"] = $drTotal;
+      if ($nhTotalCol) $insertParams[":nh_total"] = $nhTotal;
       if ($apptCol) $insertParams[":appt_link"] = to_nullable_text($body["appointment_id"] ?? null);
       if ($consultantCol) $insertParams[":consultant"] = $consultantValue;
       if ($specialityCol) $insertParams[":speciality"] = to_nullable_text($body["speciality"] ?? null);
@@ -541,6 +574,8 @@ if ($method === "POST" || $method === "PUT") {
       if ($opdCol) $setParts[] = "{$opdCol} = :opd_link";
       if ($ipdCol) $setParts[] = "{$ipdCol} = :ipd_link";
       if ($advanceCol && $advancePayment > 0) $setParts[] = "{$advanceCol} = :advance_payment";
+      if ($drTotalCol) $setParts[] = "{$drTotalCol} = :dr_total";
+      if ($nhTotalCol) $setParts[] = "{$nhTotalCol} = :nh_total";
 
       $updateMaster = $pdo->prepare(
         "UPDATE {$masterTable}
@@ -567,6 +602,8 @@ if ($method === "POST" || $method === "PUT") {
         ":notes" => to_nullable_text($body["notes"] ?? null),
       ];
       if ($advanceCol && $advancePayment > 0) $updateParams[":advance_payment"] = $advancePayment;
+      if ($drTotalCol) $updateParams[":dr_total"] = $drTotal;
+      if ($nhTotalCol) $updateParams[":nh_total"] = $nhTotal;
       if ($apptCol) $updateParams[":appt_link"] = to_nullable_text($body["appointment_id"] ?? null);
       if ($consultantCol) $updateParams[":consultant"] = $consultantValue;
       if ($specialityCol) $updateParams[":speciality"] = to_nullable_text($body["speciality"] ?? null);
@@ -583,6 +620,8 @@ if ($method === "POST" || $method === "PUT") {
     if (column_exists($pdo, $detailTable, "discount_percent")) { $detailCols[] = "discount_percent"; $detailVals[] = ":discount_percent"; }
     if (column_exists($pdo, $detailTable, "tax_percent")) { $detailCols[] = "tax_percent"; $detailVals[] = ":tax_percent"; }
     if (column_exists($pdo, $detailTable, "tax_amount")) { $detailCols[] = "tax_amount"; $detailVals[] = ":tax_amount"; }
+    if (column_exists($pdo, $detailTable, "dr_amount")) { $detailCols[] = "dr_amount"; $detailVals[] = ":dr_amount"; }
+    if (column_exists($pdo, $detailTable, "nh_amount")) { $detailCols[] = "nh_amount"; $detailVals[] = ":nh_amount"; }
     if (column_exists($pdo, $detailTable, "GST")) { $detailCols[] = "GST"; $detailVals[] = ":gst"; }
     if (column_exists($pdo, $detailTable, "item_status")) { $detailCols[] = "item_status"; $detailVals[] = ":item_status"; }
     $insertDetail = $pdo->prepare(
@@ -609,6 +648,8 @@ if ($method === "POST" || $method === "PUT") {
       if (column_exists($pdo, $detailTable, "discount_percent")) $detailParams[":discount_percent"] = $d["discount_percent"];
       if (column_exists($pdo, $detailTable, "tax_percent")) $detailParams[":tax_percent"] = $d["tax_percent"];
       if (column_exists($pdo, $detailTable, "tax_amount")) $detailParams[":tax_amount"] = $d["tax_amount"];
+      if (column_exists($pdo, $detailTable, "dr_amount")) $detailParams[":dr_amount"] = $d["dr_amount"];
+      if (column_exists($pdo, $detailTable, "nh_amount")) $detailParams[":nh_amount"] = $d["nh_amount"];
       if (column_exists($pdo, $detailTable, "GST")) $detailParams[":gst"] = $d["tax_percent"];
       if (column_exists($pdo, $detailTable, "item_status")) $detailParams[":item_status"] = $d["item_status"];
       $insertDetail->execute($detailParams);

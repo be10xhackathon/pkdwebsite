@@ -128,14 +128,20 @@ interface PatientLite {
   patientId: string;
   patientCode: string;
   name: string;
+  age: number;
+  gender: string;
   location: string;
+  mobile: string;
 }
 
 interface PatientApiRow {
   id: string;
   uhid?: string;
   name: string;
+  age?: number | string;
+  gender?: string;
   location: string;
+  mobile?: string;
 }
 
 interface DoctorApiRow {
@@ -259,7 +265,10 @@ const Appointments = () => {
           patientId: (p.id || "").trim(),
           patientCode: (p.uhid || p.id || "").trim(),
           name: (p.name || "").trim(),
+          age: Number(p.age || 0),
+          gender: String(p.gender || "").trim(),
           location: (p.location || "").trim(),
+          mobile: String(p.mobile || "").trim(),
         }))
         .filter((p) => p.patientCode && p.name);
       setPatients(
@@ -384,10 +393,14 @@ const Appointments = () => {
   });
 
   const summary = useMemo(() => {
-    const confirmed = appointments.filter((a) => a.status === "Confirmed").length;
-    const pending = appointments.filter((a) => a.status === "Pending").length;
-    const cancelled = appointments.filter((a) => a.status === "Cancelled").length;
-    return { total: appointments.length, confirmed, pending, cancelled };
+    const activeRows = appointments.filter((a) => {
+      const appointmentDate = toDateInputValue(a.appointment_date || "");
+      return appointmentDate >= todayISO();
+    });
+    const confirmed = activeRows.filter((a) => a.status === "Confirmed").length;
+    const pending = activeRows.filter((a) => a.status === "Pending").length;
+    const cancelled = activeRows.filter((a) => a.status === "Cancelled").length;
+    return { total: activeRows.length, confirmed, pending, cancelled };
   }, [appointments]);
 
   const patientOptions = useMemo(() => patients, [patients]);
@@ -398,6 +411,30 @@ const Appointments = () => {
       patientByName.get((appointment.patient_name || "").toLowerCase())?.patientId ||
       ""
     );
+  const getPatientMobile = (appointment: Appointment) => {
+    const code = normalizeCode(appointment.patient_id);
+    if (code) {
+      const byCode = patients.find(
+        (p) => normalizeCode(p.patientCode) === code || normalizeCode(p.patientId) === code
+      );
+      if (byCode?.mobile) return byCode.mobile;
+    }
+    const byName = patientByName.get((appointment.patient_name || "").toLowerCase());
+    return byName?.mobile || "—";
+  };
+  const getPatientAgeGender = (appointment: Appointment) => {
+    const code = normalizeCode(appointment.patient_id);
+    const byCode = code
+      ? patients.find((p) => normalizeCode(p.patientCode) === code || normalizeCode(p.patientId) === code)
+      : undefined;
+    const byName = byCode || patientByName.get((appointment.patient_name || "").toLowerCase());
+    const age = Number(byName?.age || 0);
+    const gender = String(byName?.gender || "").trim();
+    if (age > 0 && gender) return `${age}/${gender}`;
+    if (age > 0) return `${age}/—`;
+    if (gender) return `—/${gender}`;
+    return "—";
+  };
 
   const validate = () => {
     if (!form.patient_name.trim() || !form.doctor_name.trim() || !form.date || !form.time || !form.type) {
@@ -430,6 +467,26 @@ const Appointments = () => {
       status: "Pending",
     });
   };
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.altKey &&
+        !event.ctrlKey &&
+        !event.shiftKey &&
+        !event.metaKey &&
+        event.key.toLowerCase() === "a"
+      ) {
+        event.preventDefault();
+        if (submitting) return;
+        setEditingId(null);
+        resetForm();
+        setOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [submitting]);
 
   const handleAddAppointment = async () => {
     if (!validate()) return;
@@ -542,7 +599,12 @@ const Appointments = () => {
           <div className="flex flex-col sm:flex-row gap-3">
             <div className="relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-              <Input placeholder="Search appointments..." className="pl-9 w-full sm:w-72 bg-card border-border" value={search} onChange={(e) => setSearch(e.target.value)} />
+              <Input
+                placeholder="Search appointments..."
+                className="pl-9 w-full sm:w-72 bg-card border-border"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
             </div>
             <Select value={statusFilter} onValueChange={(value: "all" | AppointmentStatus) => setStatusFilter(value)}>
               <SelectTrigger className="w-full sm:w-44 bg-card border-border"><SelectValue placeholder="Status" /></SelectTrigger>
@@ -634,12 +696,13 @@ const Appointments = () => {
           <Card className="border-none shadow-sm">
             <CardContent className="p-0">
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[900px] text-sm">
+                <table className="w-full min-w-[980px] text-sm">
                   <thead>
                     <tr className="border-b bg-green-100/70 text-left">
-                      <th className="px-4 py-3 font-medium">Appointment ID</th>
                       <th className="px-4 py-3 font-medium">UHID</th>
                       <th className="px-4 py-3 font-medium">Patient Name</th>
+                      <th className="px-4 py-3 font-medium">Age/Gender</th>
+                      <th className="px-4 py-3 font-medium">Mobile</th>
                       <th className="px-4 py-3 font-medium">Doctor Name</th>
                       <th className="px-4 py-3 font-medium">Appointment Type</th>
                       <th className="px-4 py-3 font-medium">Date</th>
@@ -656,9 +719,10 @@ const Appointments = () => {
                       const hasIpdToday = hasPatientCode && ipdPatientCodesToday.has(patientCode);
                       return (
                       <tr key={apt.id} className="border-b last:border-b-0 hover:bg-muted/30">
-                        <td className="px-4 py-3">{apt.id || "—"}</td>
                         <td className="px-4 py-3">{apt.patient_id || "—"}</td>
                         <td className="px-4 py-3 font-medium">{apt.patient_name || "—"}</td>
+                        <td className="px-4 py-3">{getPatientAgeGender(apt)}</td>
+                        <td className="px-4 py-3">{getPatientMobile(apt)}</td>
                         <td className="px-4 py-3">{apt.doctor_name || "—"}</td>
                         <td className="px-4 py-3">
                           <Badge variant="secondary" className="text-xs">{apt.appointment_type}</Badge>

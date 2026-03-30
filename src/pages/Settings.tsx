@@ -324,6 +324,7 @@ const Settings = () => {
 
   const handleAddService = () => {
     if (!canEditSettings) return;
+    setServicesSearch("");
     const nextId =
       serviceRows.reduce((max, row) => {
         const value = Number(row.service_id);
@@ -510,6 +511,24 @@ const Settings = () => {
       setPendingFocusRowKey(null);
     }
   }, [pendingFocusRowKey, serviceRows]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.altKey &&
+        !event.ctrlKey &&
+        !event.shiftKey &&
+        !event.metaKey &&
+        event.key.toLowerCase() === "a"
+      ) {
+        event.preventDefault();
+        if (!canEditSettings || servicesLoading || servicesSavingId !== null || servicesDeletingId !== null) return;
+        handleAddService();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [canEditSettings, servicesLoading, servicesSavingId, servicesDeletingId, serviceRows]);
 
   return (
     <DashboardLayout title="Settings" subtitle="System configuration">

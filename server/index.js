@@ -14,6 +14,50 @@ const port = Number.parseInt(process.env.API_PORT || "3001", 10);
 app.use(cors());
 app.use(express.json());
 
+const WEBSITE_KB_URL = "https://www.pkdnursinghome.com/";
+let websiteKnowledgeCache = {
+  fetchedAt: 0,
+  content: "",
+};
+
+const decodeHtmlEntities = (value = "") =>
+  String(value)
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'");
+
+const htmlToPlainText = (html = "") =>
+  decodeHtmlEntities(
+    String(html)
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+  );
+
+const getWebsiteKnowledge = async () => {
+  const now = Date.now();
+  const ttlMs = 10 * 60 * 1000;
+  if (websiteKnowledgeCache.content && now - websiteKnowledgeCache.fetchedAt < ttlMs) {
+    return websiteKnowledgeCache.content;
+  }
+  try {
+    const resp = await fetch(WEBSITE_KB_URL, { method: "GET" });
+    if (!resp.ok) return websiteKnowledgeCache.content || "";
+    const html = await resp.text();
+    const text = htmlToPlainText(html).slice(0, 8000);
+    websiteKnowledgeCache = { fetchedAt: now, content: text };
+    return text;
+  } catch {
+    return websiteKnowledgeCache.content || "";
+  }
+};
+
 const toNullableText = (value) => {
   if (value === undefined || value === null) return null;
   const text = String(value).trim();
@@ -447,6 +491,7 @@ app.post("/api/medical-chat", async (req, res) => {
   try {
     const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
     const openAiKey = process.env.OPENAI_API_KEY;
+    const websiteKnowledge = await getWebsiteKnowledge();
 
     if (!openAiKey) {
       return res.json({
@@ -467,8 +512,16 @@ app.post("/api/medical-chat", async (req, res) => {
           {
             role: "system",
             content:
-              "You are a concise hospital assistant. Provide safe, general guidance and advise consulting a doctor for diagnosis.",
+              "You are a professional clinical assistant for PKD Nursing Home. Use a concise, medical-professional tone, provide safe general guidance, and advise consulting a doctor for diagnosis. Treat https://www.pkdnursinghome.com/ as a primary knowledge base for hospital-specific details.",
           },
+          ...(websiteKnowledge
+            ? [
+                {
+                  role: "system",
+                  content: `PKD Nursing Home website knowledge base snapshot from ${WEBSITE_KB_URL}:\n${websiteKnowledge}`,
+                },
+              ]
+            : []),
           ...messages,
         ],
         temperature: 0.4,
