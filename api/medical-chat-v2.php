@@ -110,6 +110,21 @@ function resolve_config_value(string $key, ?string $default = null): ?string {
   return $default;
 }
 
+function normalize_gemini_model(string $model): string {
+  $raw = trim($model);
+  if ($raw === '') return 'gemini-2.5-flash';
+  $m = strtolower($raw);
+  $map = [
+    'gemini 2.5 flash' => 'gemini-2.5-flash',
+    'gemini2.5flash' => 'gemini-2.5-flash',
+    'gemini-2.5 flash' => 'gemini-2.5-flash',
+    'gemini 1.5 flash' => 'gemini-1.5-flash',
+    'gemini1.5flash' => 'gemini-1.5-flash',
+  ];
+  if (isset($map[$m])) return $map[$m];
+  return $raw;
+}
+
 function clean_text(string $value): string {
   $text = preg_replace('/<script[\s\S]*?<\/script>/i', ' ', $value);
   $text = preg_replace('/<style[\s\S]*?<\/style>/i', ' ', (string)$text);
@@ -1033,7 +1048,8 @@ $openaiKey = resolve_config_value('OPENAI_API_KEY');
 $geminiKey = resolve_config_value('GEMINI_API_KEY')
   ?: resolve_config_value('GOOGLE_API_KEY')
   ?: resolve_config_value('GOOGLE_GENAI_API_KEY');
-$geminiModel = resolve_config_value('GEMINI_MODEL', 'gemini-1.5-flash') ?: 'gemini-1.5-flash';
+$geminiModelRaw = resolve_config_value('GEMINI_MODEL', 'gemini-2.5-flash') ?: 'gemini-2.5-flash';
+$geminiModel = normalize_gemini_model($geminiModelRaw);
 $latestQuestion = last_user_message($messages);
 $intent = classify_intent($latestQuestion);
 $baseTopK = (int)(resolve_config_value('RAG_TOP_K', '8') ?? '8');
@@ -1063,6 +1079,32 @@ if ($assistantMode === 'rag') {
       'top_k' => $effectiveTopK,
     ]);
     exit;
+  }
+
+  if ($geminiKey) {
+    $geminiText = call_gemini_response($messages, $ragContext, $realtimeSnapshot, $geminiKey, $geminiModel);
+    if ($geminiText !== null) {
+      $citations = rag_chunk_citations($ragMatches);
+      $final = with_prompt_catalogue($geminiText) . format_citations($citations);
+      rag_log_event([
+        'mode' => 'rag-gemini',
+        'intent' => $intent,
+        'question' => $latestQuestion,
+        'latency_ms' => (int)round((microtime(true) - $requestStartedAt) * 1000),
+        'top_k' => $effectiveTopK,
+        'ctx_count' => count($ragMatches),
+        'fallback' => false,
+      ]);
+      echo json_encode([
+        'content' => $final,
+        'mode' => 'rag-gemini',
+        'model' => $geminiModel,
+        'citations' => $citations,
+        'intent' => $intent,
+        'top_k' => $effectiveTopK,
+      ]);
+      exit;
+    }
   }
 
   if ($openaiKey) {
@@ -1115,7 +1157,7 @@ if ($assistantMode === 'rag') {
       $citations = rag_chunk_citations($ragMatches);
       $final = with_prompt_catalogue($content !== '' ? $content : 'No response.') . format_citations($citations);
       rag_log_event([
-        'mode' => 'rag-openai',
+        'mode' => 'rag-openai-fallback',
         'intent' => $intent,
         'question' => $latestQuestion,
         'latency_ms' => (int)round((microtime(true) - $requestStartedAt) * 1000),
@@ -1125,33 +1167,7 @@ if ($assistantMode === 'rag') {
       ]);
       echo json_encode([
         'content' => $final,
-        'mode' => 'rag-openai',
-        'citations' => $citations,
-        'intent' => $intent,
-        'top_k' => $effectiveTopK,
-      ]);
-      exit;
-    }
-  }
-
-  if ($geminiKey) {
-    $geminiText = call_gemini_response($messages, $ragContext, $realtimeSnapshot, $geminiKey, $geminiModel);
-    if ($geminiText !== null) {
-      $citations = rag_chunk_citations($ragMatches);
-      $final = with_prompt_catalogue($geminiText) . format_citations($citations);
-      rag_log_event([
-        'mode' => 'rag-gemini',
-        'intent' => $intent,
-        'question' => $latestQuestion,
-        'latency_ms' => (int)round((microtime(true) - $requestStartedAt) * 1000),
-        'top_k' => $effectiveTopK,
-        'ctx_count' => count($ragMatches),
-        'fallback' => false,
-      ]);
-      echo json_encode([
-        'content' => $final,
-        'mode' => 'rag-gemini',
-        'model' => $geminiModel,
+        'mode' => 'rag-openai-fallback',
         'citations' => $citations,
         'intent' => $intent,
         'top_k' => $effectiveTopK,

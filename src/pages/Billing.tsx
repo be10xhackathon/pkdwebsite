@@ -573,6 +573,7 @@ const Billing = () => {
     const unitPrice = Number(preferredService?.fee_amount || 0) || 0;
     const gst = Number(preferredService?.gst || 0) || 0;
     const discountAmount = 0;
+    const amount = computeLineTotal(qty, unitPrice, gst, discountAmount);
     const nextLineNo = billingLines.length > 0 ? Math.max(...billingLines.map((l) => l.line_no || 0), 0) + 1 : 1;
     setHasBillingChanges(true);
     setBillingLines((prev) => [
@@ -588,9 +589,9 @@ const Billing = () => {
         unit_price: unitPrice,
         gst,
         discount_amount: discountAmount,
-        amount: computeLineTotal(qty, unitPrice, gst, discountAmount),
+        amount,
         dr_amount: 0,
-        nh_amount: 0,
+        nh_amount: amount,
       },
     ]);
     const focusIndex = billingLines.length;
@@ -787,8 +788,14 @@ const Billing = () => {
 
     const autoLineForCreate: BillLine[] =
       mode === "create" && billingLines.length === 0 && preferredService
-        ? [
-            {
+        ? (() => {
+            const amount = computeLineTotal(
+              1,
+              Number(preferredService.fee_amount || 0) || 0,
+              Number(preferredService.gst || 0) || 0,
+              0
+            );
+            return [{
               line_no: 1,
               service_id: Number(preferredService.service_id || 0),
               service_code: String(preferredService.service_code || ""),
@@ -800,15 +807,10 @@ const Billing = () => {
               gst: Number(preferredService.gst || 0) || 0,
               discount_amount: 0,
               dr_amount: 0,
-              nh_amount: 0,
-              amount: computeLineTotal(
-                1,
-                Number(preferredService.fee_amount || 0) || 0,
-                Number(preferredService.gst || 0) || 0,
-                0
-              ),
-            },
-          ]
+              nh_amount: amount,
+              amount,
+            }];
+          })()
         : [];
 
     const linesToSave = billingLines.length ? billingLines : autoLineForCreate;

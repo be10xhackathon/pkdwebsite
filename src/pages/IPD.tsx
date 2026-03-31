@@ -1102,18 +1102,7 @@ Pollachi-642001.
                         <Button
                           variant="ghost"
                           size="icon"
-                          onClick={() => {
-                            if (!a.uhid) {
-                              toast({
-                                title: "Billing unavailable",
-                                description: "UHID is missing for this IPD record.",
-                                variant: "destructive",
-                              });
-                              return;
-                            }
-                            navigate(`/billing?uhid=${encodeURIComponent(a.uhid)}`);
-                          }}
-                          disabled={submitting}
+                          onClick={() => navigate(`/billing?uhid=${encodeURIComponent(a.uhid || "")}`)}
                           title="Billing"
                         >
                           <IndianRupee className="h-4 w-4" />

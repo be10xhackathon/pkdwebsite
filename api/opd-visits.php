@@ -618,7 +618,7 @@ if ($method === "GET") {
         $idVal = isset($r[$idColumn]) ? trim((string)$r[$idColumn]) : "";
         if ($idVal !== "") $opdIds[] = $idVal;
       }
-      $paymentById = latest_bill_status_map($pdo, $linkCol, $opdIds, "OPD");
+      $paymentById = latest_bill_status_map($pdo, $linkCol, $opdIds, null);
     }
     if (column_exists($pdo, "bills_master", "uhid")) {
       $patientCodes = [];
@@ -629,7 +629,7 @@ if ($method === "GET") {
         }
         if ($pc !== "") $patientCodes[] = $pc;
       }
-      $paymentByPatientCode = latest_bill_status_map($pdo, "uhid", $patientCodes, "OPD");
+      $paymentByPatientCode = latest_bill_status_map($pdo, "uhid", $patientCodes, null);
     }
 
     $out = [];
