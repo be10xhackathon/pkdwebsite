@@ -123,6 +123,32 @@ function fetch_service_s002(PDO $pdo): array {
   ];
 }
 
+function fetch_doctor_speciality(PDO $pdo, string $doctorName): string {
+  $doctor = trim($doctorName);
+  if ($doctor === "") return "";
+  if (!table_exists($pdo, "doctors")) return "";
+  $doctorSpecialityCol = has_column($pdo, "doctors", "specialty")
+    ? "specialty"
+    : (has_column($pdo, "doctors", "speciality") ? "speciality" : null);
+  if ($doctorSpecialityCol === null) return "";
+
+  $nameColumn = has_column($pdo, "doctors", "name")
+    ? "name"
+    : (has_column($pdo, "doctors", "doctor_name") ? "doctor_name" : null);
+  if ($nameColumn === null) return "";
+
+  $stmt = $pdo->prepare(
+    "SELECT {$doctorSpecialityCol} AS doctor_speciality
+     FROM doctors
+     WHERE LOWER(TRIM({$nameColumn})) = LOWER(TRIM(:doctor_name))
+     ORDER BY " . (has_column($pdo, "doctors", "id") ? "id ASC" : "{$nameColumn} ASC") . "
+     LIMIT 1"
+  );
+  $stmt->execute([":doctor_name" => $doctor]);
+  $row = $stmt->fetch(PDO::FETCH_ASSOC);
+  return trim((string)($row["doctor_speciality"] ?? ""));
+}
+
 function create_bill_for_new_ipd_admission(
   PDO $pdo,
   string $patientCode,
@@ -191,6 +217,14 @@ function create_bill_for_new_ipd_admission(
     $masterCols[] = $consultantCol;
     $masterVals[] = ":consultant";
     $masterParams[":consultant"] = trim((string)$doctorName);
+  }
+  $billSpecialityCol = has_column($pdo, "bills_master", "specialty")
+    ? "specialty"
+    : (has_column($pdo, "bills_master", "speciality") ? "speciality" : null);
+  if ($billSpecialityCol !== null) {
+    $masterCols[] = $billSpecialityCol;
+    $masterVals[] = ":speciality";
+    $masterParams[":speciality"] = fetch_doctor_speciality($pdo, $doctorName);
   }
   $ipdLinkCol = bill_master_ipd_link_column($pdo);
   if ($ipdLinkCol !== null) {

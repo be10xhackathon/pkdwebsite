@@ -49,9 +49,14 @@ interface DoctorRow {
 type IPDAdmissionPrintRow = {
   id: string;
   patient_code?: string;
+  uhid?: string;
+  ipd_id?: string;
   admission_date?: string;
   expected_discharge?: string;
+  dischaged_date?: string;
+  discharged_date?: string;
   room_type?: string;
+  discharge_room_type?: string;
   ward?: string;
 };
 
@@ -382,9 +387,28 @@ const Billing = () => {
         return;
       }
       try {
-        const rows = await apiGet<IPDAdmissionPrintRow[]>("/ipd-admissions");
+        const rows = await apiGet<any[]>("/ipd-admissions");
         const safeRows = Array.isArray(rows) ? rows : [];
-        setIpdAdmissions(safeRows.filter((r) => String(r.patient_code || "").trim() === selectedPatientCode));
+        const normalized: IPDAdmissionPrintRow[] = safeRows.map((r: any) => {
+          const id = String(r?.id ?? r?.ipd_id ?? "").trim();
+          const uhid = String(r?.uhid ?? r?.patient_code ?? "").trim();
+          return {
+            id,
+            ipd_id: String(r?.ipd_id ?? id).trim(),
+            patient_code: uhid,
+            uhid,
+            admission_date: String(r?.admission_date ?? "").trim(),
+            expected_discharge: String(
+              r?.expected_discharge ?? r?.dischaged_date ?? r?.discharged_date ?? ""
+            ).trim(),
+            dischaged_date: String(r?.dischaged_date ?? "").trim(),
+            discharged_date: String(r?.discharged_date ?? "").trim(),
+            room_type: String(r?.room_type ?? r?.ward ?? "").trim(),
+            discharge_room_type: String(r?.discharge_room_type ?? "").trim(),
+            ward: String(r?.ward ?? "").trim(),
+          };
+        });
+        setIpdAdmissions(normalized.filter((r) => String(r.uhid || r.patient_code || "").trim() === selectedPatientCode));
       } catch {
         setIpdAdmissions([]);
       }
@@ -1100,10 +1124,21 @@ const Billing = () => {
           : "@page { margin: 8mm; }";
     const printScaleRule = normalizedPrintBillType === "IPD" ? "zoom: 80%;" : "";
     const consultant = (billForPrint?.consultant || consultantName || "—").trim() || "—";
-    const ipdNo = selectedIpdAdmission?.id || (billForPrint?.ipd_admission_id || "").trim() || "-";
+    const ipdNo =
+      String(selectedIpdAdmission?.ipd_id || selectedIpdAdmission?.id || (billForPrint?.ipd_admission_id || "")).trim() ||
+      "-";
     const admissionDateValue = String(selectedIpdAdmission?.admission_date || "").trim() || "-";
-    const dischargeDateValue = String(selectedIpdAdmission?.expected_discharge || "").trim() || "-";
+    const dischargeDateValue =
+      String(
+        selectedIpdAdmission?.dischaged_date ||
+          selectedIpdAdmission?.discharged_date ||
+          selectedIpdAdmission?.expected_discharge ||
+          ""
+      ).trim() || "-";
     const roomTypeValue = String(selectedIpdAdmission?.room_type || selectedIpdAdmission?.ward || "").trim() || "-";
+    const dischargeRoomTypeValue =
+      String(selectedIpdAdmission?.discharge_room_type || selectedIpdAdmission?.room_type || selectedIpdAdmission?.ward || "")
+        .trim() || "-";
     const primaryPanelValue = String(billForPrint?.insurance_provider || "").trim() || "-";
     const insuranceClaimNoValue = String(billForPrint?.insurance_claim_no || "").trim() || "-";
     const specialityValue = String(billForPrint?.speciality || "").trim() || "-";
@@ -1369,7 +1404,7 @@ const Billing = () => {
                 <span class="detail-item">
                   <span class="label"><strong>Admission Room Type</strong></span>
                   <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(roomTypeValue)}</span>
+                  <span class="value">${escapeHtml(dischargeRoomTypeValue)}</span>
                 </span>
               </div>
             </div>
