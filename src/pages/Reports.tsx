@@ -348,7 +348,7 @@ const Reports = () => {
         </Card>
       </div>
       <Card className="border-none shadow-sm mt-6">
-        <CardHeader><CardTitle className="text-base">Doctorwise Totals</CardTitle></CardHeader>
+        <CardHeader><CardTitle className="text-base">Billing Dashboard</CardTitle></CardHeader>
         <CardContent>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
             <div className="rounded-md border bg-muted/20 px-3 py-2 text-sm">

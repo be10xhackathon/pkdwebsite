@@ -744,7 +744,7 @@ const OPD = () => {
                   ))}
                 </datalist>
               </div>
-              <div><Label>Token No</Label><Input value={form.token_no} onChange={(e) => setForm({ ...form, token_no: e.target.value })} placeholder="Auto if empty" /></div>
+              <div><Label>Token No</Label><Input value={form.token_no} disabled readOnly placeholder="Auto-generated" /></div>
               <div className="col-span-2">
                 <Label>Doctor Name *</Label>
                 <Input

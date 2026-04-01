@@ -635,6 +635,9 @@ if ($method === "GET") {
       : (has_column($pdo, "ipd_admissions", "discharged_date")
       ? "i.discharged_date AS dischaged_date"
       : table_col_expr($pdo, "i", "ipd_admissions", "expected_discharge", "NULL"));
+    $dischargeRoomTypeExpr = has_column($pdo, "ipd_admissions", "discharge_room_type")
+      ? "i.discharge_room_type AS discharge_room_type"
+      : table_col_expr($pdo, "i", "ipd_admissions", "room_type", "'General'");
 
     $selectCols = [
       $idExpr,
@@ -654,6 +657,7 @@ if ($method === "GET") {
       table_col_expr($pdo, "i", "ipd_admissions", "admission_date", "NULL"),
       $expectedDischargeExpr,
       $dischagedDateExpr,
+      $dischargeRoomTypeExpr,
       table_col_expr($pdo, "i", "ipd_admissions", "status", "'Admitted'"),
       table_col_expr($pdo, "i", "ipd_admissions", "notes", "NULL"),
     ];
