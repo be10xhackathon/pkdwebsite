@@ -26,8 +26,35 @@ function ensure_opd_schema($pdo) {
   if (!table_exists($pdo, "opd_visits")) {
     throw new RuntimeException("opd_visits table not found.");
   }
-  if (!column_exists($pdo, "opd_visits", "visit_type")) {
+  if (opd_visit_type_column($pdo) === null) {
     $pdo->exec("ALTER TABLE opd_visits ADD COLUMN visit_type VARCHAR(50) NULL DEFAULT 'Consultation'");
+  }
+  ensure_visit_type_is_varchar($pdo);
+}
+
+function opd_visit_type_column($pdo) {
+  if (column_exists($pdo, "opd_visits", "visit_type")) return "visit_type";
+  if (column_exists($pdo, "opd_visits", "visitType")) return "visitType";
+  if (column_exists($pdo, "opd_visits", "visittype")) return "visittype";
+  return null;
+}
+
+function ensure_visit_type_is_varchar($pdo) {
+  $col = opd_visit_type_column($pdo);
+  if ($col === null) return;
+  $stmt = $pdo->prepare(
+    "SELECT DATA_TYPE
+     FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE()
+       AND TABLE_NAME = 'opd_visits'
+       AND COLUMN_NAME = :col
+     LIMIT 1"
+  );
+  $stmt->execute([":col" => $col]);
+  $row = $stmt->fetch(PDO::FETCH_ASSOC);
+  $dataType = strtolower((string)($row["DATA_TYPE"] ?? ""));
+  if ($dataType === "enum") {
+    $pdo->exec("ALTER TABLE opd_visits MODIFY COLUMN {$col} VARCHAR(50) NULL DEFAULT 'Consultation'");
   }
 }
 
@@ -37,6 +64,15 @@ function opd_id_column($pdo) {
   if (column_exists($pdo, "opd_visits", "id")) return "id";
   if (column_exists($pdo, "opd_visits", "appt_id")) return "appt_id";
   return null;
+}
+
+function opd_id_columns($pdo) {
+  $cols = [];
+  if (column_exists($pdo, "opd_visits", "opt_id")) $cols[] = "opt_id";
+  if (column_exists($pdo, "opd_visits", "opd_id")) $cols[] = "opd_id";
+  if (column_exists($pdo, "opd_visits", "id")) $cols[] = "id";
+  if (column_exists($pdo, "opd_visits", "appt_id")) $cols[] = "appt_id";
+  return $cols;
 }
 
 function next_opd_id($pdo) {
@@ -64,9 +100,23 @@ function normalize_gender($value) {
 }
 
 function normalize_visit_type($value) {
-  $allowed = ["Consultation", "Dressing", "Report Review"];
   $v = trim((string)$value);
-  return in_array($v, $allowed, true) ? $v : "Consultation";
+  $k = strtolower(preg_replace('/\s+/', ' ', $v));
+  if ($k === "consultation") return "Consultation";
+  if ($k === "dressing") return "Dressing";
+  if ($k === "report review") return "Report Review";
+  if ($k === "minor procedure") return "Minor Procedure";
+  if ($k === "blood transfusion") return "Blood Transfusion";
+  return "Consultation";
+}
+
+function requested_visit_type($body) {
+  if (is_array($body)) {
+    if (array_key_exists("visit_type", $body)) return normalize_visit_type((string)$body["visit_type"]);
+    if (array_key_exists("visitType", $body)) return normalize_visit_type((string)$body["visitType"]);
+    if (array_key_exists("visittype", $body)) return normalize_visit_type((string)$body["visittype"]);
+  }
+  return "Consultation";
 }
 
 function normalize_date($value) {
@@ -634,6 +684,17 @@ if ($method === "GET") {
 
     $out = [];
     foreach ($rows as $row) {
+      $visitTypeCol = opd_visit_type_column($pdo);
+      $visitTypeValue = "";
+      if (isset($row["visit_type"]) && trim((string)$row["visit_type"]) !== "") {
+        $visitTypeValue = (string)$row["visit_type"];
+      } elseif (isset($row["visitType"]) && trim((string)$row["visitType"]) !== "") {
+        $visitTypeValue = (string)$row["visitType"];
+      } elseif (isset($row["visittype"]) && trim((string)$row["visittype"]) !== "") {
+        $visitTypeValue = (string)$row["visittype"];
+      } elseif ($visitTypeCol !== null && isset($row[$visitTypeCol])) {
+        $visitTypeValue = (string)$row[$visitTypeCol];
+      }
       $idValue = $idColumn !== null && isset($row[$idColumn]) ? (string)$row[$idColumn] : "";
       $pc = isset($row["uhid"]) ? trim((string)$row["uhid"]) : "";
       if ($pc === "" && isset($row["linked_patient_uhid"])) {
@@ -657,7 +718,7 @@ if ($method === "GET") {
         "age" => isset($row["age"]) ? (int)$row["age"] : 0,
         "gender" => isset($row["gender"]) ? (string)$row["gender"] : "Male",
         "doctor_name" => isset($row["doctor_name"]) ? (string)$row["doctor_name"] : "",
-        "visit_type" => isset($row["visit_type"]) ? normalize_visit_type((string)$row["visit_type"]) : "Consultation",
+        "visit_type" => normalize_visit_type($visitTypeValue),
         "location" => isset($row["linked_location"]) && trim((string)$row["linked_location"]) !== ""
           ? (string)$row["linked_location"]
           : (isset($row["location"]) ? (string)$row["location"] : ""),
@@ -755,7 +816,15 @@ if ($method === "POST") {
     if (column_exists($pdo, "opd_visits", "age")) { $columns[] = "age"; $values[] = ":age"; $params[":age"] = max(0, (int)($body["age"] ?? $patient["age"])); }
     if (column_exists($pdo, "opd_visits", "gender")) { $columns[] = "gender"; $values[] = ":gender"; $params[":gender"] = normalize_gender((string)($body["gender"] ?? $patient["gender"])); }
     if (column_exists($pdo, "opd_visits", "doctor_name")) { $columns[] = "doctor_name"; $values[] = ":doctor_name"; $params[":doctor_name"] = trim((string)$body["doctor_name"]); }
-    if (column_exists($pdo, "opd_visits", "visit_type")) { $columns[] = "visit_type"; $values[] = ":visit_type"; $params[":visit_type"] = normalize_visit_type((string)($body["visit_type"] ?? "Consultation")); }
+    $visitType = requested_visit_type($body);
+    if (column_exists($pdo, "opd_visits", "visit_type")) {
+      $columns[] = "visit_type";
+      $values[] = ":visit_type";
+      $params[":visit_type"] = $visitType;
+    } else {
+      $visitTypeCol = opd_visit_type_column($pdo);
+      if ($visitTypeCol !== null) { $columns[] = $visitTypeCol; $values[] = ":visit_type"; $params[":visit_type"] = $visitType; }
+    }
     if (column_exists($pdo, "opd_visits", "location")) { $columns[] = "location"; $values[] = ":location"; $params[":location"] = isset($body["location"]) ? trim((string)$body["location"]) : $patient["location"]; }
     if (column_exists($pdo, "opd_visits", "visit_date")) { $columns[] = "visit_date"; $values[] = ":visit_date"; $params[":visit_date"] = normalize_date((string)($body["visit_date"] ?? date("Y-m-d"))); }
     $tokenDate = isset($params[":visit_date"]) ? (string)$params[":visit_date"] : date("Y-m-d");
@@ -794,30 +863,54 @@ if ($method === "PUT") {
     ensure_opd_schema($pdo);
     $id = isset($_GET["id"]) ? trim((string)$_GET["id"]) : "";
     if ($id === "") { http_response_code(400); echo json_encode(["message" => "Missing id"]); exit; }
-    $idColumn = opd_id_column($pdo);
-    if ($idColumn === null) { http_response_code(500); echo json_encode(["message" => "OPD visits identifier column not found."]); exit; }
+    $idColumns = opd_id_columns($pdo);
+    if (count($idColumns) === 0) { http_response_code(500); echo json_encode(["message" => "OPD visits identifier column not found."]); exit; }
     $body = read_json_body();
     $patient = resolve_patient($pdo, isset($body["uhid"]) ? $body["uhid"] : null, isset($body["patient_id"]) ? $body["patient_id"] : null);
     if (!$patient["ok"]) { http_response_code(400); echo json_encode(["message" => "UHID not found in Patients table."]); exit; }
 
     $setParts = [];
-    $params = [":id" => $id];
-    if (column_exists($pdo, "opd_visits", "uhid")) { $setParts[] = "uhid = :uhid"; $params[":uhid"] = $patient["uhid"]; }
-    if (column_exists($pdo, "opd_visits", "patient_id")) { $setParts[] = "patient_id = :patient_id"; $params[":patient_id"] = $patient["patient_id"]; }
-    if (column_exists($pdo, "opd_visits", "patient_name")) { $setParts[] = "patient_name = :patient_name"; $params[":patient_name"] = isset($body["patient_name"]) ? trim((string)$body["patient_name"]) : $patient["name"]; }
-    if (column_exists($pdo, "opd_visits", "age")) { $setParts[] = "age = :age"; $params[":age"] = max(0, (int)($body["age"] ?? $patient["age"])); }
-    if (column_exists($pdo, "opd_visits", "gender")) { $setParts[] = "gender = :gender"; $params[":gender"] = normalize_gender((string)($body["gender"] ?? $patient["gender"])); }
-    if (column_exists($pdo, "opd_visits", "doctor_name")) { $setParts[] = "doctor_name = :doctor_name"; $params[":doctor_name"] = trim((string)($body["doctor_name"] ?? "")); }
-    if (column_exists($pdo, "opd_visits", "visit_type")) { $setParts[] = "visit_type = :visit_type"; $params[":visit_type"] = normalize_visit_type((string)($body["visit_type"] ?? "Consultation")); }
-    if (column_exists($pdo, "opd_visits", "location")) { $setParts[] = "location = :location"; $params[":location"] = isset($body["location"]) ? trim((string)$body["location"]) : $patient["location"]; }
-    if (column_exists($pdo, "opd_visits", "visit_date")) { $setParts[] = "visit_date = :visit_date"; $params[":visit_date"] = normalize_date((string)($body["visit_date"] ?? date("Y-m-d"))); }
-    if (column_exists($pdo, "opd_visits", "visit_time")) { $setParts[] = "visit_time = :visit_time"; $params[":visit_time"] = trim((string)($body["visit_time"] ?? "")); }
-    if (column_exists($pdo, "opd_visits", "token_no")) { $setParts[] = "token_no = :token_no"; $params[":token_no"] = isset($body["token_no"]) ? trim((string)$body["token_no"]) : ""; }
-    if (column_exists($pdo, "opd_visits", "status")) { $setParts[] = "status = :status"; $params[":status"] = normalize_status((string)($body["status"] ?? "Waiting")); }
+    $setValues = [];
+    if (column_exists($pdo, "opd_visits", "uhid")) { $setParts[] = "uhid = ?"; $setValues[] = $patient["uhid"]; }
+    if (column_exists($pdo, "opd_visits", "patient_id")) { $setParts[] = "patient_id = ?"; $setValues[] = $patient["patient_id"]; }
+    if (column_exists($pdo, "opd_visits", "patient_name")) { $setParts[] = "patient_name = ?"; $setValues[] = isset($body["patient_name"]) ? trim((string)$body["patient_name"]) : $patient["name"]; }
+    if (column_exists($pdo, "opd_visits", "age")) { $setParts[] = "age = ?"; $setValues[] = max(0, (int)($body["age"] ?? $patient["age"])); }
+    if (column_exists($pdo, "opd_visits", "gender")) { $setParts[] = "gender = ?"; $setValues[] = normalize_gender((string)($body["gender"] ?? $patient["gender"])); }
+    if (column_exists($pdo, "opd_visits", "doctor_name")) { $setParts[] = "doctor_name = ?"; $setValues[] = trim((string)($body["doctor_name"] ?? "")); }
+    $visitType = requested_visit_type($body);
+    if (column_exists($pdo, "opd_visits", "visit_type")) {
+      $setParts[] = "visit_type = ?";
+      $setValues[] = $visitType;
+    } else {
+      $visitTypeCol = opd_visit_type_column($pdo);
+      if ($visitTypeCol !== null) { $setParts[] = "{$visitTypeCol} = ?"; $setValues[] = $visitType; }
+    }
+    if (column_exists($pdo, "opd_visits", "location")) { $setParts[] = "location = ?"; $setValues[] = isset($body["location"]) ? trim((string)$body["location"]) : $patient["location"]; }
+    if (column_exists($pdo, "opd_visits", "visit_date")) { $setParts[] = "visit_date = ?"; $setValues[] = normalize_date((string)($body["visit_date"] ?? date("Y-m-d"))); }
+    if (column_exists($pdo, "opd_visits", "visit_time")) { $setParts[] = "visit_time = ?"; $setValues[] = trim((string)($body["visit_time"] ?? "")); }
+    if (column_exists($pdo, "opd_visits", "token_no")) { $setParts[] = "token_no = ?"; $setValues[] = isset($body["token_no"]) ? trim((string)$body["token_no"]) : ""; }
+    if (column_exists($pdo, "opd_visits", "status")) { $setParts[] = "status = ?"; $setValues[] = normalize_status((string)($body["status"] ?? "Waiting")); }
     if (column_exists($pdo, "opd_visits", "updated_at")) { $setParts[] = "updated_at = CURRENT_TIMESTAMP"; }
+    if (count($setParts) === 0) {
+      http_response_code(400);
+      echo json_encode(["message" => "No updatable OPD fields found."]);
+      exit;
+    }
 
-    $sql = "UPDATE opd_visits SET " . implode(", ", $setParts) . " WHERE {$idColumn} = :id";
-    $pdo->prepare($sql)->execute($params);
+    $whereParts = [];
+    $idValues = [];
+    foreach ($idColumns as $idx => $colName) {
+      $whereParts[] = "{$colName} = ?";
+      $idValues[] = $id;
+    }
+    $sql = "UPDATE opd_visits SET " . implode(", ", $setParts) . " WHERE (" . implode(" OR ", $whereParts) . ")";
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute(array_merge($setValues, $idValues));
+    if ((int)$stmt->rowCount() === 0) {
+      http_response_code(404);
+      echo json_encode(["message" => "OPD record not found for update"]);
+      exit;
+    }
     journal_activity($pdo, $patient["uhid"], "opd_visits", "UPDATE", "opd_visits", $id);
     echo json_encode(["ok" => true, "id" => $id]);
   } catch (Throwable $e) {
@@ -832,12 +925,19 @@ if ($method === "DELETE") {
     ensure_opd_schema($pdo);
     $id = isset($_GET["id"]) ? trim((string)$_GET["id"]) : "";
     if ($id === "") { http_response_code(400); echo json_encode(["message" => "Missing id"]); exit; }
-    $idColumn = opd_id_column($pdo);
-    if ($idColumn === null) { http_response_code(500); echo json_encode(["message" => "OPD visits identifier column not found."]); exit; }
+    $idColumns = opd_id_columns($pdo);
+    if (count($idColumns) === 0) { http_response_code(500); echo json_encode(["message" => "OPD visits identifier column not found."]); exit; }
     $pdo->beginTransaction();
     delete_bill_for_opd_visit($pdo, $id);
-    $stmt = $pdo->prepare("DELETE FROM opd_visits WHERE {$idColumn} = :id");
-    $stmt->execute([":id" => $id]);
+    $whereParts = [];
+    $idParams = [];
+    foreach ($idColumns as $idx => $colName) {
+      $ph = ":id_" . $idx;
+      $whereParts[] = "{$colName} = {$ph}";
+      $idParams[$ph] = $id;
+    }
+    $stmt = $pdo->prepare("DELETE FROM opd_visits WHERE (" . implode(" OR ", $whereParts) . ")");
+    $stmt->execute($idParams);
     $pdo->commit();
     echo json_encode(["ok" => true, "id" => $id]);
   } catch (Throwable $e) {
