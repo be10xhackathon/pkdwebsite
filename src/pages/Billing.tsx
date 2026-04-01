@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Printer, Trash2 } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
-import { nowInIST, todayISOInIST } from "@/lib/datetime";
+import { formatDateDdMmYyyy, nowInIST, todayISOInIST } from "@/lib/datetime";
 
 interface PatientRow {
   id: string;
@@ -2401,7 +2401,7 @@ Pollachi-642001.
                     >
                       <p className="font-medium">{b.bill_no}</p>
                       <p className="text-muted-foreground">
-                        {toDateOnly(b.bill_date)} · {money(Number(b.total_amount || 0))} · {b.payment_status}
+                        {formatDateDdMmYyyy(toDateOnly(b.bill_date))} · {money(Number(b.total_amount || 0))} · {b.payment_status}
                       </p>
                     </button>
                     <Button

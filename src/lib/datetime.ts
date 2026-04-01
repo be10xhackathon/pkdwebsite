@@ -16,3 +16,14 @@ export const todayISOInIST = () => {
 export const nowInIST = () => new Date(new Date().toLocaleString("en-US", { timeZone: IST_TIME_ZONE }));
 
 export const IST_TIMEZONE = IST_TIME_ZONE;
+
+export const formatDateDdMmYyyy = (value?: string | null) => {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  const m = text.match(/^(\d{4})-(\d{2})-(\d{2})(.*)$/);
+  if (m) {
+    const [, yyyy, mm, dd, rest] = m;
+    return `${dd}-${mm}-${yyyy}${rest || ""}`;
+  }
+  return text;
+};

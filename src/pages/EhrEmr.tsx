@@ -12,6 +12,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Separator } from "@/components/ui/separator";
 import { Badge } from "@/components/ui/badge";
 import { apiGet, apiPost } from "@/lib/api";
+import { formatDateDdMmYyyy } from "@/lib/datetime";
 import { useToast } from "@/components/ui/use-toast";
 import { Trash2 } from "lucide-react";
 
@@ -583,7 +584,7 @@ const EhrEmr = () => {
                                 >
                                   <TableCell>{e.encounter_no}</TableCell>
                                   <TableCell>{e.encounter_type}</TableCell>
-                                  <TableCell>{e.encounter_date}</TableCell>
+                                  <TableCell>{formatDateDdMmYyyy(e.encounter_date)}</TableCell>
                                   <TableCell>{e.doctor_name || "—"}</TableCell>
                                   <TableCell>{e.status || "—"}</TableCell>
                                 </TableRow>
@@ -1015,7 +1016,7 @@ const EhrEmr = () => {
                           <TableRow key={e.encounter_id}>
                             <TableCell>{e.encounter_no}</TableCell>
                             <TableCell>{e.encounter_type}</TableCell>
-                            <TableCell>{e.encounter_date}</TableCell>
+                            <TableCell>{formatDateDdMmYyyy(e.encounter_date)}</TableCell>
                             <TableCell>{e.doctor_name || "—"}</TableCell>
                             <TableCell>{e.status || "—"}</TableCell>
                           </TableRow>

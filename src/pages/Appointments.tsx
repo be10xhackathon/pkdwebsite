@@ -66,7 +66,7 @@ const formatDateYyyyMmDd = (value: string) => {
   const normalized = toDateInputValue(value);
   const [yyyy, mm, dd] = normalized.split("-");
   if (!yyyy || !mm || !dd) return value || "—";
-  return `${yyyy}-${mm}-${dd}`;
+  return `${dd}-${mm}-${yyyy}`;
 };
 const formatTimeAmPm = (value: string) => {
   const text = String(value || "").trim().toUpperCase();

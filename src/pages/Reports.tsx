@@ -3,7 +3,8 @@ import { DashboardLayout } from "@/components/DashboardLayout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from "recharts";
 import { apiGet } from "@/lib/api";
-import { nowInIST, todayISOInIST } from "@/lib/datetime";
+import { formatDateDdMmYyyy, nowInIST, todayISOInIST } from "@/lib/datetime";
+import { FileSpreadsheet, FileText } from "lucide-react";
 
 type IpdAdmissionRow = {
   admission_date?: string;
@@ -92,7 +93,8 @@ const Reports = () => {
   const [bills, setBills] = useState<BillRow[]>([]);
   const [billingDoctorFilter, setBillingDoctorFilter] = useState<string>("ALL");
   const [billingBillTypeFilter, setBillingBillTypeFilter] = useState<string>("ALL");
-  const [billingDateFilter, setBillingDateFilter] = useState<string>(todayISOInIST());
+  const [billingDateFrom, setBillingDateFrom] = useState<string>(todayISOInIST());
+  const [billingDateTo, setBillingDateTo] = useState<string>(todayISOInIST());
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -145,23 +147,24 @@ const Reports = () => {
     const today = todayISOInIST();
     const keys = lastMonthKeys(6);
     const monthWise = keys.map((k) => {
-      const totalNotDischarged = rows.filter((r) => {
+      const admitted = rows.filter((r) => {
         const mk = monthKey(r.admission_date);
-        const isDischarged = String(r.status || "").trim().toLowerCase() === "discharged";
-        return mk === k && !isDischarged;
+        const status = String(r.status || "").trim().toLowerCase();
+        return mk === k && status !== "discharged";
       }).length;
+      const discharged = rows.filter((r) => {
+        const mk = monthKey(r.admission_date);
+        const status = String(r.status || "").trim().toLowerCase();
+        return mk === k && status === "discharged";
+      }).length;
+      const opd = opdRows.filter((r) => monthKey(r.visit_date) === k).length;
       return {
         month: monthLabel(k),
-        patients: totalNotDischarged,
+        admitted,
+        discharged,
+        opd,
       };
     });
-
-    const currentMonthKey = keys[keys.length - 1] || "";
-    const monthwiseTotalAdmissionsNotDischarged = rows.filter((r) => {
-      const mk = monthKey(r.admission_date);
-      const isDischarged = String(r.status || "").trim().toLowerCase() === "discharged";
-      return mk === currentMonthKey && !isDischarged;
-    }).length;
     const totalAdmissionToday = rows.filter((r) => toDateOnly(r.admission_date) === today).length;
     const totalOpdToday = opdRows.filter((r) => toDateOnly(r.visit_date) === today).length;
     const totalAppointmentsToday = appointmentRows.filter((r) => toDateOnly(r.appointment_date) === today).length;
@@ -172,7 +175,6 @@ const Reports = () => {
 
     return {
       monthWise,
-      monthwiseTotalAdmissionsNotDischarged,
       totalAdmissionToday,
       totalOpdToday,
       totalAppointmentsToday,
@@ -222,23 +224,46 @@ const Reports = () => {
     return unique;
   }, [doctors, bills]);
 
+  const doctorIdByName = useMemo(() => {
+    const map = new Map<string, number>();
+    doctors.forEach((d) => {
+      const key = String(d.name || "").trim().toLowerCase();
+      if (!key) return;
+      const sortNo = doctorSortNumber(d.id);
+      map.set(key, Number.isFinite(sortNo) ? sortNo : Number.MAX_SAFE_INTEGER);
+    });
+    return map;
+  }, [doctors]);
+
   const filteredBillingRows = useMemo(() => {
     const selectedDoctor = billingDoctorFilter.trim().toLowerCase();
     const selectedBillType = billingBillTypeFilter.trim().toUpperCase();
+    const fromDate = String(billingDateFrom || "").trim();
+    const toDate = String(billingDateTo || "").trim();
     return bills
       .filter((b) => {
         const billDate = toDateOnly(b.bill_date);
         const doctor = String(b.consultant || "").trim().toLowerCase();
         const billType = String(b.bill_type || "").trim().toUpperCase();
-        const dateOk = !billingDateFilter || billDate === billingDateFilter;
+        const dateOk =
+          (!fromDate || billDate >= fromDate) &&
+          (!toDate || billDate <= toDate);
         const doctorOk = selectedDoctor === "all" || doctor === selectedDoctor;
         const billTypeOk = selectedBillType === "ALL" || billType === selectedBillType;
         return dateOk && doctorOk && billTypeOk;
       })
       .sort((a, b) => {
-        return String(a.bill_no || "").localeCompare(String(b.bill_no || ""), undefined, { numeric: true, sensitivity: "base" });
+        const aDoctor = String(a.consultant || "").trim().toLowerCase();
+        const bDoctor = String(b.consultant || "").trim().toLowerCase();
+        const aDoctorId = doctorIdByName.get(aDoctor) ?? Number.MAX_SAFE_INTEGER;
+        const bDoctorId = doctorIdByName.get(bDoctor) ?? Number.MAX_SAFE_INTEGER;
+        if (aDoctorId !== bDoctorId) return aDoctorId - bDoctorId;
+        return String(a.bill_no || "").localeCompare(String(b.bill_no || ""), undefined, {
+          numeric: true,
+          sensitivity: "base",
+        });
       });
-  }, [bills, billingDateFilter, billingDoctorFilter, billingBillTypeFilter]);
+  }, [bills, billingDateFrom, billingDateTo, billingDoctorFilter, billingBillTypeFilter, doctorIdByName]);
 
   const billingTotals = useMemo(() => {
     return filteredBillingRows.reduce(
@@ -255,15 +280,144 @@ const Reports = () => {
     );
   }, [filteredBillingRows]);
 
+  const buildBillingExportRows = () =>
+    filteredBillingRows.map((b) => {
+      const totalAmount = Number(b.total_amount ?? 0);
+      const doctorShare = Number(b.dr_total ?? b.dr_toal ?? 0);
+      const nursingHomeShare = Number(b.nh_total ?? 0);
+      const billType = String(b.bill_type || "").trim().toUpperCase();
+      const billDate = toDateOnly(b.bill_date);
+      const billUhid = String(b.uhid || "").trim().toLowerCase();
+      const billDoctor = String(b.consultant || "").trim().toLowerCase();
+      const matchedOpdVisitType =
+        billType === "OPD"
+          ? String(
+              opdRows.find((v) => {
+                const vUhid = String(v.uhid || "").trim().toLowerCase();
+                const vDate = toDateOnly(v.visit_date);
+                const vDoctor = String(v.doctor_name || "").trim().toLowerCase();
+                return vUhid === billUhid && vDate === billDate && (!billDoctor || vDoctor === billDoctor);
+              })?.visit_type || ""
+            ).trim()
+          : "";
+      const visitType = String(
+        matchedOpdVisitType || b.visit_type || (billType === "OPD" ? "Consultation" : b.bill_type) || "-"
+      );
+      return {
+        doctorName: String(b.consultant || "-"),
+        billNo: String(b.bill_no || "-"),
+        date: formatDateDdMmYyyy(String(b.bill_date || "-")),
+        uhid: String(b.uhid || "-"),
+        patientName: String(b.patient_name || "-"),
+        visitType,
+        status: String(b.payment_status || "-"),
+        totalAmount: (Number.isFinite(totalAmount) ? totalAmount : 0).toFixed(2),
+        doctorShare: (Number.isFinite(doctorShare) ? doctorShare : 0).toFixed(2),
+        nursingHomeShare: (Number.isFinite(nursingHomeShare) ? nursingHomeShare : 0).toFixed(2),
+      };
+    });
+
+  const exportBillingExcel = () => {
+    const rows = buildBillingExportRows();
+    if (!rows.length) return;
+    const headers = [
+      "Doctor Name",
+      "Bill No",
+      "Date",
+      "UHID",
+      "Patient Name",
+      "Visit Type",
+      "Status",
+      "Total Amount",
+      "Doctor's Share",
+      "Nursing Home Share",
+    ];
+    const escapeHtml = (v: string) =>
+      String(v)
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;");
+    const bodyRows = rows
+      .map(
+        (r) =>
+          `<tr><td>${escapeHtml(r.doctorName)}</td><td>${escapeHtml(r.billNo)}</td><td>${escapeHtml(
+            r.date
+          )}</td><td>${escapeHtml(r.uhid)}</td><td>${escapeHtml(r.patientName)}</td><td>${escapeHtml(
+            r.visitType
+          )}</td><td>${escapeHtml(r.status)}</td><td>${escapeHtml(r.totalAmount)}</td><td>${escapeHtml(
+            r.doctorShare
+          )}</td><td>${escapeHtml(r.nursingHomeShare)}</td></tr>`
+      )
+      .join("");
+    const totalsRow = `<tr><td colspan="7"><strong>TOTAL</strong></td><td><strong>${billingTotals.totalAmount.toFixed(
+      2
+    )}</strong></td><td><strong>${billingTotals.doctorShare.toFixed(2)}</strong></td><td><strong>${billingTotals.nursingHomeShare.toFixed(
+      2
+    )}</strong></td></tr>`;
+    const html = `<!doctype html><html><head><meta charset="utf-8" /></head><body><table border="1"><thead><tr>${headers
+      .map((h) => `<th>${escapeHtml(h)}</th>`)
+      .join("")}</tr></thead><tbody>${bodyRows}${totalsRow}</tbody></table></body></html>`;
+    const blob = new Blob([html], { type: "application/vnd.ms-excel;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `billing-dashboard-${todayISOInIST()}.xls`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const exportBillingPdf = () => {
+    const rows = buildBillingExportRows();
+    if (!rows.length) return;
+    const win = window.open("", "_blank");
+    if (!win) return;
+    const bodyRows = rows
+      .map(
+        (r) => `<tr>
+          <td>${r.doctorName}</td><td>${r.billNo}</td><td>${r.date}</td><td>${r.uhid}</td><td>${r.patientName}</td>
+          <td>${r.visitType}</td><td>${r.status}</td><td>${r.totalAmount}</td><td>${r.doctorShare}</td><td>${r.nursingHomeShare}</td>
+        </tr>`
+      )
+      .join("");
+    win.document.write(`<!doctype html><html><head><meta charset="utf-8" />
+      <title>Billing Dashboard Export</title>
+      <style>
+        body{font-family:Arial,sans-serif;padding:16px;}
+        h2{margin:0 0 12px;}
+        table{width:100%;border-collapse:collapse;font-size:12px;}
+        th,td{border:1px solid #ccc;padding:6px;text-align:left;}
+        thead th{background:#e7f8eb;}
+        tfoot td{font-weight:bold;}
+      </style></head><body>
+      <h2>Billing Dashboard</h2>
+      <table>
+        <thead><tr>
+          <th>Doctor Name</th><th>Bill No</th><th>Date</th><th>UHID</th><th>Patient Name</th><th>Visit Type</th>
+          <th>Status</th><th>Total Amount</th><th>Doctor's Share</th><th>Nursing Home Share</th>
+        </tr></thead>
+        <tbody>${bodyRows}</tbody>
+        <tfoot><tr><td colspan="7">TOTAL</td><td>${billingTotals.totalAmount.toFixed(2)}</td><td>${billingTotals.doctorShare.toFixed(
+      2
+    )}</td><td>${billingTotals.nursingHomeShare.toFixed(2)}</td></tr></tfoot>
+      </table>
+      </body></html>`);
+    win.document.close();
+    win.focus();
+    win.print();
+  };
+
   return (
     <DashboardLayout title="Reports" subtitle="Analytics and insights">
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card className="border-none shadow-sm">
-          <CardHeader><CardTitle className="text-base">Monthly Patient Admissions</CardTitle></CardHeader>
+          <CardHeader><CardTitle className="text-base">IPD/OPD Patients</CardTitle></CardHeader>
           <CardContent>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
               <div className="rounded-md border border-sky-200 bg-sky-50 px-3 py-2">
-                <div className="text-xs text-sky-800">Total Admission Today</div>
+                <div className="text-xs text-sky-800">Admissions Today</div>
                 <div className="text-lg font-semibold text-sky-900">{metrics.totalAdmissionToday}</div>
               </div>
               <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2">
@@ -279,23 +433,15 @@ const Reports = () => {
                 <div className="text-lg font-semibold text-violet-900">{metrics.totalDischargedToday}</div>
               </div>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
-              <div className="rounded-md border bg-muted/20 px-3 py-2">
-                <div className="text-xs text-muted-foreground">Monthwise Total Admissions (not Discharged)</div>
-                <div className="text-lg font-semibold">{metrics.monthwiseTotalAdmissionsNotDischarged}</div>
-              </div>
-              <div className="rounded-md border bg-muted/20 px-3 py-2">
-                <div className="text-xs text-muted-foreground">Total Admission Today</div>
-                <div className="text-lg font-semibold">{metrics.totalAdmissionToday}</div>
-              </div>
-            </div>
             <ResponsiveContainer width="100%" height={280}>
               <BarChart data={metrics.monthWise}>
                 <CartesianGrid strokeDasharray="3 3" stroke="hsl(200, 20%, 90%)" />
                 <XAxis dataKey="month" tick={{ fontSize: 12 }} />
                 <YAxis tick={{ fontSize: 12 }} />
                 <Tooltip />
-                <Bar dataKey="patients" fill="hsl(187, 60%, 42%)" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="admitted" name="IPD Admitted" fill="hsl(187, 60%, 42%)" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="discharged" name="IPD Discharged" fill="hsl(0, 72%, 51%)" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="opd" name="OPD Count" fill="hsl(210, 80%, 55%)" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
             {loading && <div className="mt-2 text-xs text-muted-foreground">Loading admissions...</div>}
@@ -348,14 +494,41 @@ const Reports = () => {
                 </select>
               </div>
               <div className="flex items-center gap-2">
-                <label className="text-sm text-muted-foreground">Date</label>
+                <label className="text-sm text-muted-foreground">From</label>
                 <input
                   type="date"
                   className="h-9 rounded-md border bg-background px-2 text-sm"
-                  value={billingDateFilter}
-                  onChange={(e) => setBillingDateFilter(e.target.value)}
+                  value={billingDateFrom}
+                  onChange={(e) => setBillingDateFrom(e.target.value)}
                 />
               </div>
+              <div className="flex items-center gap-2">
+                <label className="text-sm text-muted-foreground">To</label>
+                <input
+                  type="date"
+                  className="h-9 rounded-md border bg-background px-2 text-sm"
+                  value={billingDateTo}
+                  onChange={(e) => setBillingDateTo(e.target.value)}
+                />
+              </div>
+              <button
+                type="button"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-md border bg-background text-emerald-700 hover:bg-emerald-50"
+                onClick={exportBillingExcel}
+                title="Export Excel"
+                aria-label="Export Excel"
+              >
+                <FileSpreadsheet className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-md border bg-background text-red-700 hover:bg-red-50"
+                onClick={exportBillingPdf}
+                title="Export PDF"
+                aria-label="Export PDF"
+              >
+                <FileText className="h-4 w-4" />
+              </button>
             </div>
           </div>
         </CardHeader>
@@ -364,15 +537,17 @@ const Reports = () => {
             <table className="w-full text-sm">
               <thead>
                 <tr className="bg-green-100/70 text-left">
+                  <th className="px-3 py-2 font-medium">Sl. No.</th>
+                  <th className="px-3 py-2 font-medium">Doctor Name</th>
                   <th className="px-3 py-2 font-medium">Bill No</th>
                   <th className="px-3 py-2 font-medium">Date</th>
                   <th className="px-3 py-2 font-medium">UHID</th>
                   <th className="px-3 py-2 font-medium">Patient Name</th>
                   <th className="px-3 py-2 font-medium">Visit Type</th>
                   <th className="px-3 py-2 font-medium">Status</th>
-                  <th className="px-3 py-2 font-medium">Total Amount</th>
-                  <th className="px-3 py-2 font-medium">Doctor&apos;s Share</th>
-                  <th className="px-3 py-2 font-medium">Nursing Home Share</th>
+                  <th className="px-3 py-2 font-medium text-right">Total Amount</th>
+                  <th className="px-3 py-2 font-medium text-right">Doctor&apos;s Share</th>
+                  <th className="px-3 py-2 font-medium text-right">Nursing Home Share</th>
                 </tr>
               </thead>
               <tbody className="[&>tr:nth-child(odd)]:bg-sky-50 [&>tr:nth-child(even)]:bg-slate-100">
@@ -400,28 +575,30 @@ const Reports = () => {
                   );
                   return (
                   <tr key={`${b.bill_no || "bill"}-${idx}`} className="border-b">
+                    <td className="px-3 py-2">{idx + 1}</td>
+                    <td className="px-3 py-2">{String(b.consultant || "-")}</td>
                     <td className="px-3 py-2">{String(b.bill_no || "-")}</td>
-                    <td className="px-3 py-2">{String(b.bill_date || "-")}</td>
+                    <td className="px-3 py-2">{formatDateDdMmYyyy(String(b.bill_date || "-"))}</td>
                     <td className="px-3 py-2">{String(b.uhid || "-")}</td>
                     <td className="px-3 py-2">{String(b.patient_name || "-")}</td>
                     <td className="px-3 py-2">{visitType}</td>
                     <td className="px-3 py-2">{String(b.payment_status || "-")}</td>
-                    <td className="px-3 py-2">₹{(Number.isFinite(totalAmount) ? totalAmount : 0).toFixed(2)}</td>
-                    <td className="px-3 py-2">₹{(Number.isFinite(doctorShare) ? doctorShare : 0).toFixed(2)}</td>
-                    <td className="px-3 py-2">₹{(Number.isFinite(nursingHomeShare) ? nursingHomeShare : 0).toFixed(2)}</td>
+                    <td className="px-3 py-2 text-right">₹{(Number.isFinite(totalAmount) ? totalAmount : 0).toFixed(2)}</td>
+                    <td className="px-3 py-2 text-right">₹{(Number.isFinite(doctorShare) ? doctorShare : 0).toFixed(2)}</td>
+                    <td className="px-3 py-2 text-right">₹{(Number.isFinite(nursingHomeShare) ? nursingHomeShare : 0).toFixed(2)}</td>
                   </tr>
                 )})}
                 {filteredBillingRows.length > 0 && (
                   <tr className="border-t-2 bg-emerald-50 font-bold">
-                    <td className="px-3 py-2" colSpan={6}>TOTAL</td>
-                    <td className="px-3 py-2">₹{billingTotals.totalAmount.toFixed(2)}</td>
-                    <td className="px-3 py-2">₹{billingTotals.doctorShare.toFixed(2)}</td>
-                    <td className="px-3 py-2">₹{billingTotals.nursingHomeShare.toFixed(2)}</td>
+                    <td className="px-3 py-2" colSpan={8}>TOTAL</td>
+                    <td className="px-3 py-2 text-right">₹{billingTotals.totalAmount.toFixed(2)}</td>
+                    <td className="px-3 py-2 text-right">₹{billingTotals.doctorShare.toFixed(2)}</td>
+                    <td className="px-3 py-2 text-right">₹{billingTotals.nursingHomeShare.toFixed(2)}</td>
                   </tr>
                 )}
                 {filteredBillingRows.length === 0 && (
                   <tr>
-                    <td className="px-3 py-2 text-muted-foreground" colSpan={9}>No bills available for selected filter.</td>
+                    <td className="px-3 py-2 text-muted-foreground" colSpan={11}>No bills available for selected filter.</td>
                   </tr>
                 )}
               </tbody>

@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, type MouseEvent as ReactMouseEvent } from "react";
 import { MessageCircle, X, Send, Bot, User, Paperclip, Mic, MicOff, Volume2, Square, ShieldCheck, Stethoscope } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import ReactMarkdown from "react-markdown";
@@ -27,6 +27,9 @@ const QUICK_PROMPTS = [
 ];
 
 export function MedicalChatbot() {
+  const CHAT_WIDTH = 420;
+  const CHAT_HEIGHT = 560;
+  const CHAT_MARGIN = 16;
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
@@ -35,9 +38,12 @@ export function MedicalChatbot() {
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [backendMode, setBackendMode] = useState("unknown");
+  const [chatPos, setChatPos] = useState<{ x: number; y: number } | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const recognitionRef = useRef<RecognitionInstance | null>(null);
+  const dragOffsetRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
 
   const speechSupported =
     typeof window !== "undefined" &&
@@ -70,6 +76,58 @@ export function MedicalChatbot() {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [messages]);
+
+  const clampPosition = (x: number, y: number) => {
+    const maxX = Math.max(CHAT_MARGIN, window.innerWidth - CHAT_WIDTH - CHAT_MARGIN);
+    const maxY = Math.max(CHAT_MARGIN, window.innerHeight - CHAT_HEIGHT - CHAT_MARGIN);
+    return {
+      x: Math.min(Math.max(CHAT_MARGIN, x), maxX),
+      y: Math.min(Math.max(CHAT_MARGIN, y), maxY),
+    };
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    if (chatPos) return;
+    const initial = clampPosition(window.innerWidth - CHAT_WIDTH - 24, window.innerHeight - CHAT_HEIGHT - 96);
+    setChatPos(initial);
+  }, [open, chatPos]);
+
+  useEffect(() => {
+    const onResize = () => {
+      setChatPos((prev) => {
+        if (!prev) return prev;
+        return clampPosition(prev.x, prev.y);
+      });
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const handleDragStart = (e: ReactMouseEvent<HTMLDivElement>) => {
+    const rect = (e.currentTarget.parentElement as HTMLDivElement | null)?.getBoundingClientRect();
+    if (!rect) return;
+    setIsDragging(true);
+    dragOffsetRef.current = {
+      x: e.clientX - rect.left,
+      y: e.clientY - rect.top,
+    };
+  };
+
+  useEffect(() => {
+    if (!isDragging) return;
+    const onMove = (e: MouseEvent) => {
+      const next = clampPosition(e.clientX - dragOffsetRef.current.x, e.clientY - dragOffsetRef.current.y);
+      setChatPos(next);
+    };
+    const onUp = () => setIsDragging(false);
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, [isDragging]);
 
   const sendMessage = async () => {
     const text = input.trim();
@@ -182,16 +240,26 @@ export function MedicalChatbot() {
       {/* FAB */}
       <button
         onClick={() => setOpen(!open)}
-        className="fixed bottom-6 right-6 z-50 flex h-14 w-14 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-lg hover:opacity-90 transition-all"
+        className="fixed bottom-6 right-6 z-50 flex h-14 w-14 items-center justify-center rounded-full bg-transparent text-primary shadow-none hover:opacity-90 transition-all"
       >
         {open ? <X className="h-6 w-6" /> : <MessageCircle className="h-6 w-6" />}
       </button>
 
       {/* Chat Window */}
       {open && (
-        <div className="fixed bottom-24 right-6 z-50 flex h-[560px] w-[420px] flex-col rounded-2xl border border-slate-300 bg-card shadow-2xl overflow-hidden animate-in slide-in-from-bottom-4">
+        <div
+          className="fixed z-50 flex h-[560px] w-[420px] flex-col rounded-2xl border border-slate-300 bg-card shadow-2xl overflow-hidden animate-in slide-in-from-bottom-4"
+          style={{
+            left: chatPos?.x ?? Math.max(CHAT_MARGIN, window.innerWidth - CHAT_WIDTH - 24),
+            top: chatPos?.y ?? Math.max(CHAT_MARGIN, window.innerHeight - CHAT_HEIGHT - 96),
+          }}
+        >
           {/* Header */}
-          <div className="border-b bg-slate-800 px-4 py-3 text-slate-50">
+          <div
+            className={`border-b bg-slate-800 px-4 py-3 text-slate-50 select-none ${isDragging ? "cursor-grabbing" : "cursor-grab"}`}
+            onMouseDown={handleDragStart}
+            title="Drag to move"
+          >
             <div className="flex items-center gap-3">
               <div className="flex h-9 w-9 items-center justify-center rounded-full bg-cyan-100/15 ring-1 ring-cyan-200/30">
                 <Stethoscope className="h-5 w-5 text-cyan-100" />

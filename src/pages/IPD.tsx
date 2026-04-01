@@ -155,15 +155,15 @@ const formatDateTime12 = (value: Date) => {
 };
 
 const formatDateTime12NoSeconds = (value: Date) => {
-  const yyyy = value.getFullYear();
   const mm = String(value.getMonth() + 1).padStart(2, "0");
   const dd = String(value.getDate()).padStart(2, "0");
+  const yyyy = value.getFullYear();
   const hour24 = value.getHours();
   const hour12 = hour24 % 12 || 12;
   const hh = String(hour12).padStart(2, "0");
   const mi = String(value.getMinutes()).padStart(2, "0");
   const ampm = hour24 >= 12 ? "PM" : "AM";
-  return `${yyyy}-${mm}-${dd} ${hh}:${mi} ${ampm}`;
+  return `${dd}-${mm}-${yyyy} ${hh}:${mi} ${ampm}`;
 };
 
 const formatDateTimeLocal = (value: Date) => {

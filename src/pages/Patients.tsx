@@ -35,6 +35,7 @@ import {
 import { UserRound, BedDouble, Stethoscope, UserCheck } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
+import { formatDateDdMmYyyy } from "@/lib/datetime";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toTenDigitPhone } from "@/lib/phone";
@@ -101,18 +102,7 @@ const getInitials = (name: string) => {
 const formatRegisteredDate = (value: string | undefined) => {
   const raw = String(value || "").trim();
   if (!raw) return "—";
-  const normalized = raw.replace(" ", "T");
-  const parsed = new Date(normalized);
-  if (Number.isNaN(parsed.getTime())) return raw;
-  const yyyy = parsed.getFullYear();
-  const dd = String(parsed.getDate()).padStart(2, "0");
-  const mm = String(parsed.getMonth() + 1).padStart(2, "0");
-  const hour24 = parsed.getHours();
-  const hour12 = hour24 % 12 || 12;
-  const hh = String(hour12).padStart(2, "0");
-  const min = String(parsed.getMinutes()).padStart(2, "0");
-  const ampm = hour24 >= 12 ? "PM" : "AM";
-  return `${yyyy}-${mm}-${dd} ${hh}:${min} ${ampm}`;
+  return formatDateDdMmYyyy(raw);
 };
 const resolveAddress = (address?: string, location?: string) => {
   const addr = String(address || "").trim();
@@ -855,7 +845,7 @@ const PatientForm = ({
         placeholder="name@example.com"
       />
     </div>
-    <div className="space-y-1.5 sm:col-span-2">
+    <div className="space-y-1.5">
       <Label htmlFor="patient-address">Address</Label>
       <Textarea
         id="patient-address"
@@ -871,6 +861,19 @@ const PatientForm = ({
         placeholder="Enter address"
         rows={3}
       />
+    </div>
+    <div className="space-y-1.5">
+      <Label>Status</Label>
+      <Select value={form.status} onValueChange={(v: PatientStatus) => setForm((f) => ({ ...f, status: v }))}>
+        <SelectTrigger>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="Admitted">Admitted</SelectItem>
+          <SelectItem value="Outpatient">Outpatient</SelectItem>
+          <SelectItem value="Discharged">Discharged</SelectItem>
+        </SelectContent>
+      </Select>
     </div>
   </div>
 );

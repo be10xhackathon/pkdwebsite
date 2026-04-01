@@ -227,7 +227,6 @@ const Index = () => {
     ipdTodayRows.map((row) => (row.uhid || row.patient_id || "").trim()).filter(Boolean)
   ).size;
   const ipdAdmittedCount = ipdTodayRows.filter((row: any) => row.status === "Admitted").length;
-  const ipdCriticalCount = ipdTodayRows.filter((row: any) => row.status === "Critical").length;
   const ipdDischargedCount = ipdTodayRows.filter((row: any) => row.status === "Discharged").length;
   const totalPatientsTodayCount = new Set([
     ...opdTodayRows.map((row: any) => (row.uhid || row.patient_id || "").trim()),
@@ -257,7 +256,7 @@ const Index = () => {
     {
       title: "IPD Patients Today",
       value: String(ipdPatientsTodayCount),
-      change: `Admitted ${ipdAdmittedCount} · Critical ${ipdCriticalCount} · Discharged ${ipdDischargedCount}`,
+      change: `Admitted ${ipdAdmittedCount} · Discharged ${ipdDischargedCount}`,
       changeType: "neutral" as const,
       icon: BedDouble,
       iconBg: "bg-success/10 text-success",

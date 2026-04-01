@@ -12,7 +12,7 @@ import { Search, Plus, Stethoscope, Clock3, UserRound, Pencil, IndianRupee, Tras
 import { toast } from "@/hooks/use-toast";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import { useLocation, useNavigate } from "react-router-dom";
-import { nowInIST, todayISOInIST } from "@/lib/datetime";
+import { formatDateDdMmYyyy, nowInIST, todayISOInIST } from "@/lib/datetime";
 
 interface PatientLite {
   patientId: string;
@@ -862,7 +862,7 @@ const OPD = () => {
                     <TableCell>{getVisitMobile(v, patients)}</TableCell>
                     <TableCell>{v.doctor_name}</TableCell>
                     <TableCell>{String(v.visit_type || "Consultation")}</TableCell>
-                    <TableCell>{v.visit_date} · {v.visit_time}</TableCell>
+                    <TableCell>{formatDateDdMmYyyy(v.visit_date)} · {v.visit_time}</TableCell>
                     <TableCell><Badge className={statusColor(v.status)}>{v.status}</Badge></TableCell>
                     <TableCell><Badge className={paymentStatusColor(v.payment_status)}>{v.payment_status || "Unpaid"}</Badge></TableCell>
                     <TableCell>
