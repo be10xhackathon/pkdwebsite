@@ -51,6 +51,7 @@ type IPDAdmissionPrintRow = {
   patient_code?: string;
   uhid?: string;
   ipd_id?: string;
+  admission_room_type?: string;
   admission_date?: string;
   expected_discharge?: string;
   dischaged_date?: string;
@@ -403,6 +404,7 @@ const Billing = () => {
             ).trim(),
             dischaged_date: String(r?.dischaged_date ?? "").trim(),
             discharged_date: String(r?.discharged_date ?? "").trim(),
+            admission_room_type: String(r?.admission_room_type ?? "").trim(),
             room_type: String(r?.room_type ?? r?.ward ?? "").trim(),
             discharge_room_type: String(r?.discharge_room_type ?? "").trim(),
             ward: String(r?.ward ?? "").trim(),
@@ -1101,6 +1103,13 @@ const Billing = () => {
     const patientAddress = selectedPatient?.address || selectedPatient?.location || "-";
     const patientPhone = selectedPatient?.mobile || "-";
     const paymentModeLabel = billForPrint?.payment_mode || paymentMode || "-";
+    const firstNonBlank = (...values: Array<string | undefined | null>) => {
+      for (const v of values) {
+        const t = String(v ?? "").trim();
+        if (t) return t;
+      }
+      return "";
+    };
     const isAdvanceOnlyPrint = Boolean(options?.advanceOnly);
     const normalizedPrintBillType = normalizeBillType(options?.forceBillType || billForPrint?.bill_type || billType);
     const printLayoutName = normalizedPrintBillType === "IPD"
@@ -1124,21 +1133,25 @@ const Billing = () => {
           : "@page { margin: 8mm; }";
     const printScaleRule = normalizedPrintBillType === "IPD" ? "zoom: 80%;" : "";
     const consultant = (billForPrint?.consultant || consultantName || "—").trim() || "—";
-    const ipdNo =
-      String(selectedIpdAdmission?.ipd_id || selectedIpdAdmission?.id || (billForPrint?.ipd_admission_id || "")).trim() ||
-      "-";
-    const admissionDateValue = String(selectedIpdAdmission?.admission_date || "").trim() || "-";
+    const ipdNo = firstNonBlank(
+      selectedIpdAdmission?.ipd_id,
+      selectedIpdAdmission?.id,
+      billForPrint?.ipd_admission_id
+    ) || "-";
+    const admissionDateValue = firstNonBlank(selectedIpdAdmission?.admission_date) || "-";
     const dischargeDateValue =
-      String(
-        selectedIpdAdmission?.dischaged_date ||
-          selectedIpdAdmission?.discharged_date ||
-          selectedIpdAdmission?.expected_discharge ||
-          ""
-      ).trim() || "-";
-    const roomTypeValue = String(selectedIpdAdmission?.room_type || selectedIpdAdmission?.ward || "").trim() || "-";
-    const dischargeRoomTypeValue =
-      String(selectedIpdAdmission?.discharge_room_type || selectedIpdAdmission?.room_type || selectedIpdAdmission?.ward || "")
-        .trim() || "-";
+      firstNonBlank(
+        selectedIpdAdmission?.dischaged_date,
+        selectedIpdAdmission?.discharged_date,
+        selectedIpdAdmission?.expected_discharge
+      ) || "-";
+    const roomTypeValue =
+      firstNonBlank(
+        selectedIpdAdmission?.admission_room_type,
+        selectedIpdAdmission?.room_type,
+        selectedIpdAdmission?.ward
+      ) || "-";
+    const dischargeRoomTypeValue = firstNonBlank(selectedIpdAdmission?.discharge_room_type) || "-";
     const primaryPanelValue = String(billForPrint?.insurance_provider || "").trim() || "-";
     const insuranceClaimNoValue = String(billForPrint?.insurance_claim_no || "").trim() || "-";
     const specialityValue = String(billForPrint?.speciality || "").trim() || "-";
@@ -1404,7 +1417,7 @@ const Billing = () => {
                 <span class="detail-item">
                   <span class="label"><strong>Admission Room Type</strong></span>
                   <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(dischargeRoomTypeValue)}</span>
+                  <span class="value">${escapeHtml(roomTypeValue)}</span>
                 </span>
               </div>
             </div>
@@ -1436,7 +1449,7 @@ const Billing = () => {
                 <span class="detail-item">
                   <span class="label"><strong>Discharge Room Type</strong></span>
                   <span class="colon"><strong>:</strong></span>
-                  <span class="value">${escapeHtml(roomTypeValue)}</span>
+                  <span class="value">${escapeHtml(dischargeRoomTypeValue)}</span>
                 </span>
               </div>
             </div>
