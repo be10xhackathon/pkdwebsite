@@ -738,8 +738,8 @@ const Appointments = () => {
                               variant="ghost"
                               size="icon"
                               className="h-7 w-7"
-                              title={!hasPatientCode ? "UHID missing" : hasOpdToday ? "OPD visit already exists for today" : "Add OPD Visit"}
-                              disabled={!hasPatientCode || hasOpdToday}
+                              title={!hasPatientCode ? "UHID missing" : "Add OPD Visit"}
+                              disabled={!hasPatientCode}
                               onClick={() =>
                                 navigate(
                                   `/opd?action=new&uhid=${encodeURIComponent(patientCode)}&doctor_name=${encodeURIComponent(

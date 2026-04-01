@@ -499,10 +499,17 @@ const OPD = () => {
     if (!editingId) {
       const hasTodayDuplicate = visits.some((v) => {
         const existingUhid = String(v.uhid || "").trim();
-        return existingUhid === form.uhid.trim() && normalizeDate(v.visit_date) === todayIso();
+        const existingDoctor = String(v.doctor_name || "").trim().toLowerCase();
+        const currentDoctor = String(form.doctor_name || "").trim().toLowerCase();
+        return (
+          existingUhid === form.uhid.trim() &&
+          existingDoctor !== "" &&
+          existingDoctor === currentDoctor &&
+          normalizeDate(v.visit_date) === todayIso()
+        );
       });
       if (hasTodayDuplicate) {
-        window.alert("Duplicate OPD visit for this patient.");
+        window.alert("Duplicate OPD visit for this patient/doctor.");
         closeDialog();
         return;
       }

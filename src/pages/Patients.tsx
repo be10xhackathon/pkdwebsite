@@ -697,8 +697,8 @@ const Patients = () => {
                             variant="ghost"
                             size="icon"
                             className="h-8 w-8"
-                            title={hasOpdToday ? "OPD visit already exists for today" : "Add OPD Visit"}
-                            disabled={hasOpdToday}
+                            title={"Add OPD Visit"}
+                            disabled={false}
                             onClick={() => navigate(`/opd?action=new&uhid=${encodeURIComponent(patientCode)}`)}
                           >
                             <Stethoscope className="h-4 w-4" />

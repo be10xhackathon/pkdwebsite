@@ -11,7 +11,9 @@ type IpdAdmissionRow = {
   treating_doctor?: string;
 };
 type OpdVisitRow = {
+  uhid?: string;
   visit_date?: string;
+  visit_type?: string;
   doctor_name?: string;
 };
 type AppointmentRow = {
@@ -23,9 +25,17 @@ type DoctorRow = {
   name?: string;
 };
 type BillRow = {
+  bill_no?: string;
+  uhid?: string;
+  patient_name?: string;
+  visit_type?: string;
   bill_type?: string;
   bill_date?: string;
   consultant?: string;
+  payment_status?: string;
+  total_amount?: string | number;
+  paid_amount?: string | number;
+  balance_amount?: string | number;
   dr_total?: string | number;
   dr_toal?: string | number;
   nh_total?: string | number;
@@ -80,6 +90,9 @@ const Reports = () => {
   const [appointmentRows, setAppointmentRows] = useState<AppointmentRow[]>([]);
   const [doctors, setDoctors] = useState<DoctorRow[]>([]);
   const [bills, setBills] = useState<BillRow[]>([]);
+  const [billingDoctorFilter, setBillingDoctorFilter] = useState<string>("ALL");
+  const [billingBillTypeFilter, setBillingBillTypeFilter] = useState<string>("ALL");
+  const [billingDateFilter, setBillingDateFilter] = useState<string>(todayISOInIST());
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -194,97 +207,53 @@ const Reports = () => {
     return (nonZero.length > 0 ? nonZero : items).slice(0, 12);
   }, [doctors, opdRows, appointmentRows, rows]);
 
-  const doctorSummary = useMemo(() => {
-    const today = todayISOInIST();
-    const doctorwiseOpdTotal = opdRows.filter(
-      (r) => toDateOnly(r.visit_date) === today && String(r.doctor_name || "").trim() !== ""
-    ).length;
-    const doctorwiseIpdTotal = rows.filter(
-      (r) => toDateOnly(r.admission_date) === today && String(r.treating_doctor || "").trim() !== ""
-    ).length;
-
-    const billsToday = bills.filter((b) => toDateOnly(b.bill_date) === today);
-    const doctorShareFromBills = (type: "OPD" | "IPD") =>
-      billsToday
-        .filter((b) => String(b.bill_type || "").trim().toUpperCase() === type)
-        .reduce((sum, b) => {
-          const v = Number(b.dr_total ?? b.dr_toal ?? 0);
-          return sum + (Number.isFinite(v) ? v : 0);
-        }, 0);
-    const nursingHomeShareFromBills = (type: "OPD" | "IPD") =>
-      billsToday
-        .filter((b) => String(b.bill_type || "").trim().toUpperCase() === type)
-        .reduce((sum, b) => {
-          const v = Number(b.nh_total ?? 0);
-          return sum + (Number.isFinite(v) ? v : 0);
-        }, 0);
-    const totalDoctorShareAllBills = billsToday.reduce((sum, b) => {
-      const v = Number(b.dr_total ?? b.dr_toal ?? 0);
-      return sum + (Number.isFinite(v) ? v : 0);
-    }, 0);
-    const totalNursingHomeShareAllBills = billsToday.reduce((sum, b) => {
-      const v = Number(b.nh_total ?? 0);
-      return sum + (Number.isFinite(v) ? v : 0);
-    }, 0);
-
-    return {
-      doctorwiseOpdTotal,
-      doctorwiseIpdTotal,
-      opdDoctorShare: doctorShareFromBills("OPD"),
-      ipdDoctorShare: doctorShareFromBills("IPD"),
-      opdNursingHomeShare: nursingHomeShareFromBills("OPD"),
-      ipdNursingHomeShare: nursingHomeShareFromBills("IPD"),
-      totalDoctorShareAllBills,
-      totalNursingHomeShareAllBills,
-    };
-  }, [opdRows, rows, bills]);
-
-  const doctorWiseSummaryRows = useMemo(() => {
-    const today = todayISOInIST();
-    const doctorNames = doctors
+  const billingDoctorOptions = useMemo(() => {
+    const fromDoctors = doctors
       .map((d) => ({ name: String(d.name || "").trim(), sortNo: doctorSortNumber(d.id), idRaw: String(d.id ?? "") }))
       .filter((d) => d.name)
       .sort((a, b) => (a.sortNo - b.sortNo) || a.idRaw.localeCompare(b.idRaw) || a.name.localeCompare(b.name))
-      .map((d) => d.name)
-      .filter((name, idx, arr) => arr.indexOf(name) === idx);
+      .map((d) => d.name);
 
-    return doctorNames.map((doctorName) => {
-      const key = doctorName.toLowerCase();
-      const opdTotal = opdRows.filter(
-        (r) => toDateOnly(r.visit_date) === today && String(r.doctor_name || "").trim().toLowerCase() === key
-      ).length;
-      const ipdTotal = rows.filter(
-        (r) => toDateOnly(r.admission_date) === today && String(r.treating_doctor || "").trim().toLowerCase() === key
-      ).length;
-      const doctorShare = bills
-        .filter((b) => toDateOnly(b.bill_date) === today)
-        .filter((b) => String(b.consultant || "").trim().toLowerCase() === key)
-        .reduce((sum, b) => {
-          const v = Number(b.dr_total ?? b.dr_toal ?? 0);
-          return sum + (Number.isFinite(v) ? v : 0);
-        }, 0);
-      const nursingHomeShare = bills
-        .filter((b) => toDateOnly(b.bill_date) === today)
-        .filter((b) => String(b.consultant || "").trim().toLowerCase() === key)
-        .reduce((sum, b) => {
-          const v = Number(b.nh_total ?? 0);
-          return sum + (Number.isFinite(v) ? v : 0);
-        }, 0);
+    const fromBills = bills
+      .map((b) => String(b.consultant || "").trim())
+      .filter(Boolean);
 
-      return {
-        doctorName,
-        opdTotal,
-        ipdTotal,
-        doctorShare,
-        nursingHomeShare,
-      };
-    });
-  }, [doctors, opdRows, rows, bills]);
+    const unique = Array.from(new Set([...fromDoctors, ...fromBills]));
+    return unique;
+  }, [doctors, bills]);
 
-  const doctorNamesCaption = useMemo(
-    () => (doctorWiseSummaryRows.length ? doctorWiseSummaryRows.map((r) => r.doctorName).join(", ") : "—"),
-    [doctorWiseSummaryRows]
-  );
+  const filteredBillingRows = useMemo(() => {
+    const selectedDoctor = billingDoctorFilter.trim().toLowerCase();
+    const selectedBillType = billingBillTypeFilter.trim().toUpperCase();
+    return bills
+      .filter((b) => {
+        const billDate = toDateOnly(b.bill_date);
+        const doctor = String(b.consultant || "").trim().toLowerCase();
+        const billType = String(b.bill_type || "").trim().toUpperCase();
+        const dateOk = !billingDateFilter || billDate === billingDateFilter;
+        const doctorOk = selectedDoctor === "all" || doctor === selectedDoctor;
+        const billTypeOk = selectedBillType === "ALL" || billType === selectedBillType;
+        return dateOk && doctorOk && billTypeOk;
+      })
+      .sort((a, b) => {
+        return String(a.bill_no || "").localeCompare(String(b.bill_no || ""), undefined, { numeric: true, sensitivity: "base" });
+      });
+  }, [bills, billingDateFilter, billingDoctorFilter, billingBillTypeFilter]);
+
+  const billingTotals = useMemo(() => {
+    return filteredBillingRows.reduce(
+      (acc, b) => {
+        const totalAmount = Number(b.total_amount ?? 0);
+        const doctorShare = Number(b.dr_total ?? b.dr_toal ?? 0);
+        const nursingHomeShare = Number(b.nh_total ?? 0);
+        acc.totalAmount += Number.isFinite(totalAmount) ? totalAmount : 0;
+        acc.doctorShare += Number.isFinite(doctorShare) ? doctorShare : 0;
+        acc.nursingHomeShare += Number.isFinite(nursingHomeShare) ? nursingHomeShare : 0;
+        return acc;
+      },
+      { totalAmount: 0, doctorShare: 0, nursingHomeShare: 0 }
+    );
+  }, [filteredBillingRows]);
 
   return (
     <DashboardLayout title="Reports" subtitle="Analytics and insights">
@@ -348,69 +317,115 @@ const Reports = () => {
         </Card>
       </div>
       <Card className="border-none shadow-sm mt-6">
-        <CardHeader><CardTitle className="text-base">Billing Dashboard</CardTitle></CardHeader>
-        <CardContent>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
-            <div className="rounded-md border bg-muted/20 px-3 py-2 text-sm">
-              <span className="font-medium">Nuring Home:</span>{" "}
-              <span>₹{doctorSummary.totalNursingHomeShareAllBills.toFixed(2)}</span>
-            </div>
-            <div className="rounded-md border bg-muted/20 px-3 py-2 text-sm">
-              <span className="font-medium">Doctor&apos;s Name:</span>{" "}
-              <span>{doctorNamesCaption}</span>
+        <CardHeader>
+          <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
+            <CardTitle className="text-base whitespace-nowrap">Billing Dashboard</CardTitle>
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center lg:ml-4">
+              <div className="flex items-center gap-2">
+                <label className="text-sm text-muted-foreground">Doctor</label>
+                <select
+                  className="h-9 rounded-md border bg-background px-2 text-sm"
+                  value={billingDoctorFilter}
+                  onChange={(e) => setBillingDoctorFilter(e.target.value)}
+                >
+                  <option value="ALL">All Doctors</option>
+                  {billingDoctorOptions.map((name) => (
+                    <option key={name} value={name}>{name}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="text-sm text-muted-foreground">Bill Type</label>
+                <select
+                  className="h-9 rounded-md border bg-background px-2 text-sm"
+                  value={billingBillTypeFilter}
+                  onChange={(e) => setBillingBillTypeFilter(e.target.value)}
+                >
+                  <option value="ALL">All</option>
+                  <option value="OPD">OPD</option>
+                  <option value="IPD">IPD</option>
+                  <option value="OTHERS">Others</option>
+                </select>
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="text-sm text-muted-foreground">Date</label>
+                <input
+                  type="date"
+                  className="h-9 rounded-md border bg-background px-2 text-sm"
+                  value={billingDateFilter}
+                  onChange={(e) => setBillingDateFilter(e.target.value)}
+                />
+              </div>
             </div>
           </div>
-          <div className="overflow-x-auto mb-5">
+        </CardHeader>
+        <CardContent>
+          <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="bg-green-100/70 text-left">
-                  <th className="px-3 py-2 font-medium">Doctor&apos;s Name</th>
-                  <th className="px-3 py-2 font-medium">Doctorwise OPD Total</th>
-                  <th className="px-3 py-2 font-medium">Doctorwise IPD Total</th>
+                  <th className="px-3 py-2 font-medium">Bill No</th>
+                  <th className="px-3 py-2 font-medium">Date</th>
+                  <th className="px-3 py-2 font-medium">UHID</th>
+                  <th className="px-3 py-2 font-medium">Patient Name</th>
+                  <th className="px-3 py-2 font-medium">Visit Type</th>
+                  <th className="px-3 py-2 font-medium">Status</th>
+                  <th className="px-3 py-2 font-medium">Total Amount</th>
                   <th className="px-3 py-2 font-medium">Doctor&apos;s Share</th>
                   <th className="px-3 py-2 font-medium">Nursing Home Share</th>
                 </tr>
               </thead>
               <tbody className="[&>tr:nth-child(odd)]:bg-sky-50 [&>tr:nth-child(even)]:bg-slate-100">
-                {doctorWiseSummaryRows.map((r) => (
-                  <tr key={r.doctorName} className="border-b">
-                    <td className="px-3 py-2">{r.doctorName}</td>
-                    <td className="px-3 py-2">{r.opdTotal}</td>
-                    <td className="px-3 py-2">{r.ipdTotal}</td>
-                    <td className="px-3 py-2">₹{r.doctorShare.toFixed(2)}</td>
-                    <td className="px-3 py-2">₹{r.nursingHomeShare.toFixed(2)}</td>
+                {filteredBillingRows.map((b, idx) => {
+                  const totalAmount = Number(b.total_amount ?? 0);
+                  const doctorShare = Number(b.dr_total ?? b.dr_toal ?? 0);
+                  const nursingHomeShare = Number(b.nh_total ?? 0);
+                  const billType = String(b.bill_type || "").trim().toUpperCase();
+                  const billDate = toDateOnly(b.bill_date);
+                  const billUhid = String(b.uhid || "").trim().toLowerCase();
+                  const billDoctor = String(b.consultant || "").trim().toLowerCase();
+                  const matchedOpdVisitType =
+                    billType === "OPD"
+                      ? String(
+                          opdRows.find((v) => {
+                            const vUhid = String(v.uhid || "").trim().toLowerCase();
+                            const vDate = toDateOnly(v.visit_date);
+                            const vDoctor = String(v.doctor_name || "").trim().toLowerCase();
+                            return vUhid === billUhid && vDate === billDate && (!billDoctor || vDoctor === billDoctor);
+                          })?.visit_type || ""
+                        ).trim()
+                      : "";
+                  const visitType = String(
+                    matchedOpdVisitType || b.visit_type || (billType === "OPD" ? "Consultation" : b.bill_type) || "-"
+                  );
+                  return (
+                  <tr key={`${b.bill_no || "bill"}-${idx}`} className="border-b">
+                    <td className="px-3 py-2">{String(b.bill_no || "-")}</td>
+                    <td className="px-3 py-2">{String(b.bill_date || "-")}</td>
+                    <td className="px-3 py-2">{String(b.uhid || "-")}</td>
+                    <td className="px-3 py-2">{String(b.patient_name || "-")}</td>
+                    <td className="px-3 py-2">{visitType}</td>
+                    <td className="px-3 py-2">{String(b.payment_status || "-")}</td>
+                    <td className="px-3 py-2">₹{(Number.isFinite(totalAmount) ? totalAmount : 0).toFixed(2)}</td>
+                    <td className="px-3 py-2">₹{(Number.isFinite(doctorShare) ? doctorShare : 0).toFixed(2)}</td>
+                    <td className="px-3 py-2">₹{(Number.isFinite(nursingHomeShare) ? nursingHomeShare : 0).toFixed(2)}</td>
                   </tr>
-                ))}
-                {doctorWiseSummaryRows.length === 0 && (
+                )})}
+                {filteredBillingRows.length > 0 && (
+                  <tr className="border-t-2 bg-emerald-50 font-bold">
+                    <td className="px-3 py-2" colSpan={6}>TOTAL</td>
+                    <td className="px-3 py-2">₹{billingTotals.totalAmount.toFixed(2)}</td>
+                    <td className="px-3 py-2">₹{billingTotals.doctorShare.toFixed(2)}</td>
+                    <td className="px-3 py-2">₹{billingTotals.nursingHomeShare.toFixed(2)}</td>
+                  </tr>
+                )}
+                {filteredBillingRows.length === 0 && (
                   <tr>
-                    <td className="px-3 py-2 text-muted-foreground" colSpan={5}>No doctor data available.</td>
+                    <td className="px-3 py-2 text-muted-foreground" colSpan={9}>No bills available for selected filter.</td>
                   </tr>
                 )}
               </tbody>
             </table>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between rounded-md border bg-sky-50 px-3 py-2">
-                <span className="text-sm">Doctorwise OPD Total:</span>
-                <span className="font-semibold">{doctorSummary.doctorwiseOpdTotal}</span>
-              </div>
-              <div className="flex items-center justify-between rounded-md border bg-emerald-50 px-3 py-2">
-                <span className="text-sm">Doctor&apos;s Share:</span>
-                <span className="font-semibold">₹{doctorSummary.totalDoctorShareAllBills.toFixed(2)}</span>
-              </div>
-            </div>
-            <div className="space-y-2">
-              <div className="flex items-center justify-between rounded-md border bg-violet-50 px-3 py-2">
-                <span className="text-sm">Doctorwise IPD Total:</span>
-                <span className="font-semibold">{doctorSummary.doctorwiseIpdTotal}</span>
-              </div>
-              <div className="flex items-center justify-between rounded-md border bg-amber-50 px-3 py-2">
-                <span className="text-sm">Nursing Home Share:</span>
-                <span className="font-semibold">₹{doctorSummary.totalNursingHomeShareAllBills.toFixed(2)}</span>
-              </div>
-            </div>
           </div>
         </CardContent>
       </Card>
