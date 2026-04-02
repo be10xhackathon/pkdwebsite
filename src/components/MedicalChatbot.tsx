@@ -3,10 +3,27 @@ import { MessageCircle, X, Send, Bot, User, Paperclip, Mic, MicOff, Volume2, Squ
 import { Button } from "@/components/ui/button";
 import ReactMarkdown from "react-markdown";
 import { toast } from "@/hooks/use-toast";
+import { getDocument, GlobalWorkerOptions } from "pdfjs-dist";
+import pdfWorkerSrc from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+
+GlobalWorkerOptions.workerSrc = pdfWorkerSrc;
 
 type Message = { role: "user" | "assistant"; content: string };
-type Attachment = { name: string; content: string };
+type Attachment = {
+  name: string;
+  mime: string;
+  size: number;
+  content: string;
+  base64?: string;
+};
 type ChatApiResponse = { content?: string; mode?: string; model?: string; offline?: boolean };
+type ChatDiagResponse = {
+  diag?: boolean;
+  mode?: string;
+  gemini_model?: string;
+  gemini_key_detected?: boolean;
+  openai_key_detected?: boolean;
+};
 type RecognitionInstance = {
   continuous: boolean;
   interimResults: boolean;
@@ -19,12 +36,79 @@ type RecognitionInstance = {
 };
 
 const QUICK_PROMPTS = [
-  "I have fever and body pain. What should I do?",
-  "What first aid should I do for a minor burn?",
-  "When should I go to emergency for chest pain?",
-  "What are common symptoms of dehydration?",
   "How many OPD today?",
+  "How many OPD this month?",
+  "How many OPD for Dr. Jayalakshmi today?",
+  "How many IPD admitted today?",
+  "How many IPD discharged today?",
+  "How many appointments today?",
+  "How many appointments this month?",
+  "Bills for today",
+  "Bills for this month",
+  "How many unpaid bills today?",
+  "Doctor-wise OPD count for today",
+  "Doctor-wise IPD count for today",
+  "Total patients registered today",
+  "Total patients registered this month",
+  "Analyze attached report/prescription and summarize key findings, abnormal values, and next steps.",
 ];
+
+async function extractPdfText(file: File): Promise<string> {
+  const arrayBuffer = await file.arrayBuffer();
+  let pdf: any = null;
+  try {
+    // Primary path: disable worker for better compatibility on restricted hosting/runtime.
+    const loadingTaskNoWorker = getDocument({
+      data: arrayBuffer,
+      disableWorker: true,
+      useSystemFonts: true,
+    } as any);
+    pdf = await loadingTaskNoWorker.promise;
+  } catch {
+    // Fallback path: default worker-backed load.
+    const loadingTask = getDocument({ data: arrayBuffer });
+    pdf = await loadingTask.promise;
+  }
+  const maxPages = Math.min(pdf.numPages, 10);
+  const lines: string[] = [];
+  for (let i = 1; i <= maxPages; i++) {
+    const page = await pdf.getPage(i);
+    const text = await page.getTextContent();
+    const chunks = text.items
+      .map((item: any) => String(item?.str ?? "").trim())
+      .filter((v: string) => v.length > 0);
+    if (chunks.length > 0) lines.push(chunks.join(" "));
+    if (lines.join("\n").length > 12000) break;
+  }
+  const out = lines.join("\n").trim();
+  return out.slice(0, 12000);
+}
+
+async function renderPdfFirstPageAsPngBase64(file: File): Promise<string> {
+  const arrayBuffer = await file.arrayBuffer();
+  let pdf: any = null;
+  try {
+    const loadingTaskNoWorker = getDocument({
+      data: arrayBuffer,
+      disableWorker: true,
+      useSystemFonts: true,
+    } as any);
+    pdf = await loadingTaskNoWorker.promise;
+  } catch {
+    const loadingTask = getDocument({ data: arrayBuffer });
+    pdf = await loadingTask.promise;
+  }
+  const page = await pdf.getPage(1);
+  const viewport = page.getViewport({ scale: 2 });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.floor(viewport.width));
+  canvas.height = Math.max(1, Math.floor(viewport.height));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return "";
+  await page.render({ canvasContext: ctx, viewport }).promise;
+  const dataUrl = canvas.toDataURL("image/png");
+  return dataUrl.includes(",") ? dataUrl.split(",")[1] : "";
+}
 
 export function MedicalChatbot() {
   const CHAT_WIDTH = 420;
@@ -135,7 +219,7 @@ export function MedicalChatbot() {
 
     const userMsg: Message = { role: "user", content: text };
     const newMessages = [...messages, userMsg];
-    const contextPrefix = attachment
+    const contextPrefix = attachment?.content
       ? `Use this uploaded file context if relevant:\nFile: ${attachment.name}\n\n${attachment.content}`
       : null;
     const requestMessages = contextPrefix
@@ -148,15 +232,25 @@ export function MedicalChatbot() {
     let assistantSoFar = "";
 
     try {
-      const payload = new URLSearchParams();
-      payload.set("question", text);
-      payload.set("messages_json", JSON.stringify(requestMessages));
+      const payload = {
+        question: text,
+        messages: requestMessages,
+        attachment: attachment
+          ? {
+              name: attachment.name,
+              mime: attachment.mime,
+              size: attachment.size,
+              text: attachment.content || "",
+              base64: attachment.base64 || "",
+            }
+          : null,
+      };
       const respRaw = await fetch("/api/medical-chat-v2.php", {
         method: "POST",
         headers: {
-          "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+          "Content-Type": "application/json;charset=UTF-8",
         },
-        body: payload.toString(),
+        body: JSON.stringify(payload),
       });
       const resp = (await respRaw.json().catch(() => ({}))) as ChatApiResponse;
       if (!respRaw.ok) {
@@ -196,6 +290,29 @@ export function MedicalChatbot() {
     rec.start();
   };
 
+  const checkAiStatus = async () => {
+    try {
+      const respRaw = await fetch("/api/medical-chat-v2.php?diag=status", { method: "GET" });
+      const resp = (await respRaw.json().catch(() => ({}))) as ChatDiagResponse;
+      if (!respRaw.ok) throw new Error(`Status ${respRaw.status}`);
+      const mode = String(resp.mode || "unknown");
+      const geminiDetected = !!resp.gemini_key_detected;
+      const openaiDetected = !!resp.openai_key_detected;
+      const geminiModel = String(resp.gemini_model || "n/a");
+      setBackendMode(mode);
+      toast({
+        title: "AI Status",
+        description: `Mode: ${mode} | Gemini key: ${geminiDetected ? "Yes" : "No"} | OpenAI key: ${openaiDetected ? "Yes" : "No"} | Model: ${geminiModel}`,
+      });
+    } catch (e: any) {
+      toast({
+        title: "AI Status failed",
+        description: String(e?.message || "Unable to read AI diagnostics."),
+        variant: "destructive",
+      });
+    }
+  };
+
   const speakText = (text: string) => {
     if (!("speechSynthesis" in window)) {
       toast({ title: "Not supported", description: "Text-to-speech is not available in this browser." });
@@ -220,16 +337,55 @@ export function MedicalChatbot() {
   };
 
   const handleAttachFile = async (file: File) => {
-    const maxBytes = 1024 * 1024;
+    const maxBytes = 5 * 1024 * 1024;
     if (file.size > maxBytes) {
-      toast({ title: "File too large", description: "Please upload a file up to 1 MB.", variant: "destructive" });
+      toast({ title: "File too large", description: "Please upload a file up to 5 MB.", variant: "destructive" });
       return;
     }
     try {
-      const raw = await file.text();
-      const content = raw.slice(0, 8000);
-      setAttachment({ name: file.name, content });
-      toast({ title: "File attached", description: `${file.name} is ready to use in chat context.` });
+      const mime = file.type || "application/octet-stream";
+      const asDataUrl = await new Promise<string>((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(String(fr.result || ""));
+        fr.onerror = () => reject(new Error("read_failed"));
+        fr.readAsDataURL(file);
+      });
+      const base64 = asDataUrl.includes(",") ? asDataUrl.split(",")[1] : "";
+      let uploadBase64 = base64;
+      let uploadMime = mime;
+      let uploadName = file.name;
+
+      let content = "";
+      const likelyText =
+        mime.startsWith("text/") ||
+        /\.(txt|md|csv|json|xml|html|log|ts|tsx|js|jsx|py|java)$/i.test(file.name);
+      if (likelyText) {
+        const raw = await file.text();
+        content = raw.slice(0, 12000);
+      } else if (mime === "application/pdf" || /\.pdf$/i.test(file.name)) {
+        try {
+          content = await extractPdfText(file);
+          if (!content) {
+            const pngBase64 = await renderPdfFirstPageAsPngBase64(file);
+            if (pngBase64) {
+              uploadBase64 = pngBase64;
+              uploadMime = "image/png";
+              uploadName = file.name.replace(/\.pdf$/i, "") + "-page1.png";
+            }
+          }
+        } catch {
+          content = "";
+        }
+      }
+
+      setAttachment({ name: uploadName, mime: uploadMime, size: file.size, content, base64: uploadBase64 });
+      toast({
+        title: "File attached",
+        description:
+          content.trim().length > 0
+            ? `${file.name} is ready for report/prescription analysis.`
+            : `${file.name} attached. PDF was converted for AI analysis.`,
+      });
     } catch {
       toast({ title: "Unsupported file", description: "Could not read this file.", variant: "destructive" });
     }
@@ -268,10 +424,19 @@ export function MedicalChatbot() {
                 <p className="text-sm font-semibold leading-tight">Clinical AI Assistant</p>
                 <p className="text-xs text-slate-300">Evidence-oriented support for OPD/IPD workflows</p>
               </div>
+              <button
+                type="button"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={checkAiStatus}
+                className="ml-auto rounded-md border border-slate-500/60 bg-slate-700 px-2 py-1 text-[10px] font-medium text-slate-100 hover:bg-slate-600"
+                title="Check AI key/mode status"
+              >
+                AI Status
+              </button>
             </div>
             <div className="mt-2 flex items-center gap-2 text-[11px] text-slate-300">
               <ShieldCheck className="h-3.5 w-3.5" />
-              <span>For clinical support only. Not a replacement for physician judgment.</span>
+              <span>For clinical support only. Not a replacement for physician judgment. Mode: {backendMode}</span>
             </div>
           </div>
 

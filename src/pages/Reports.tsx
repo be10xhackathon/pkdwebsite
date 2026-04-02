@@ -5,6 +5,7 @@ import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContaine
 import { apiGet } from "@/lib/api";
 import { formatDateDdMmYyyy, nowInIST, todayISOInIST } from "@/lib/datetime";
 import { FileSpreadsheet, FileText } from "lucide-react";
+import * as XLSX from "xlsx";
 
 type IpdAdmissionRow = {
   admission_date?: string;
@@ -93,6 +94,7 @@ const Reports = () => {
   const [bills, setBills] = useState<BillRow[]>([]);
   const [billingDoctorFilter, setBillingDoctorFilter] = useState<string>("ALL");
   const [billingBillTypeFilter, setBillingBillTypeFilter] = useState<string>("ALL");
+  const [billingVisitTypeFilter, setBillingVisitTypeFilter] = useState<string>("ALL");
   const [billingDateFrom, setBillingDateFrom] = useState<string>(todayISOInIST());
   const [billingDateTo, setBillingDateTo] = useState<string>(todayISOInIST());
   const [loading, setLoading] = useState(true);
@@ -235,9 +237,47 @@ const Reports = () => {
     return map;
   }, [doctors]);
 
+  const resolveVisitType = (b: BillRow) => {
+    const billType = String(b.bill_type || "").trim().toUpperCase();
+    const billDate = toDateOnly(b.bill_date);
+    const billUhid = String(b.uhid || "").trim().toLowerCase();
+    const billDoctor = String(b.consultant || "").trim().toLowerCase();
+    const matchedOpdVisitType =
+      billType === "OPD"
+        ? String(
+            opdRows.find((v) => {
+              const vUhid = String(v.uhid || "").trim().toLowerCase();
+              const vDate = toDateOnly(v.visit_date);
+              const vDoctor = String(v.doctor_name || "").trim().toLowerCase();
+              return vUhid === billUhid && vDate === billDate && (!billDoctor || vDoctor === billDoctor);
+            })?.visit_type || ""
+          ).trim()
+        : "";
+    return String(
+      matchedOpdVisitType || b.visit_type || (billType === "OPD" ? "Consultation" : b.bill_type) || "-"
+    );
+  };
+
+  const visitTypeOptions = useMemo(() => {
+    const fromOpd = opdRows.map((r) => String(r.visit_type || "").trim()).filter(Boolean);
+    const fromBills = bills
+      .filter((b) => String(b.bill_type || "").trim().toUpperCase() === "OPD")
+      .map((b) => resolveVisitType(b).trim())
+      .filter(Boolean);
+    return Array.from(new Set([...fromOpd, ...fromBills])).sort((a, b) => a.localeCompare(b));
+  }, [opdRows, bills]);
+
+  useEffect(() => {
+    const isOpdType = String(billingBillTypeFilter || "").trim().toUpperCase() === "OPD";
+    if (!isOpdType && billingVisitTypeFilter !== "ALL") {
+      setBillingVisitTypeFilter("ALL");
+    }
+  }, [billingBillTypeFilter, billingVisitTypeFilter]);
+
   const filteredBillingRows = useMemo(() => {
     const selectedDoctor = billingDoctorFilter.trim().toLowerCase();
     const selectedBillType = billingBillTypeFilter.trim().toUpperCase();
+    const selectedVisitType = billingVisitTypeFilter.trim().toLowerCase();
     const fromDate = String(billingDateFrom || "").trim();
     const toDate = String(billingDateTo || "").trim();
     return bills
@@ -245,12 +285,17 @@ const Reports = () => {
         const billDate = toDateOnly(b.bill_date);
         const doctor = String(b.consultant || "").trim().toLowerCase();
         const billType = String(b.bill_type || "").trim().toUpperCase();
+        const visitType = resolveVisitType(b).trim().toLowerCase();
         const dateOk =
           (!fromDate || billDate >= fromDate) &&
           (!toDate || billDate <= toDate);
         const doctorOk = selectedDoctor === "all" || doctor === selectedDoctor;
         const billTypeOk = selectedBillType === "ALL" || billType === selectedBillType;
-        return dateOk && doctorOk && billTypeOk;
+        const visitTypeOk =
+          selectedBillType !== "OPD" ||
+          selectedVisitType === "all" ||
+          visitType === selectedVisitType;
+        return dateOk && doctorOk && billTypeOk && visitTypeOk;
       })
       .sort((a, b) => {
         const aDoctor = String(a.consultant || "").trim().toLowerCase();
@@ -263,7 +308,7 @@ const Reports = () => {
           sensitivity: "base",
         });
       });
-  }, [bills, billingDateFrom, billingDateTo, billingDoctorFilter, billingBillTypeFilter, doctorIdByName]);
+  }, [bills, billingDateFrom, billingDateTo, billingDoctorFilter, billingBillTypeFilter, billingVisitTypeFilter, doctorIdByName, opdRows]);
 
   const billingTotals = useMemo(() => {
     return filteredBillingRows.reduce(
@@ -281,29 +326,13 @@ const Reports = () => {
   }, [filteredBillingRows]);
 
   const buildBillingExportRows = () =>
-    filteredBillingRows.map((b) => {
+    filteredBillingRows.map((b, idx) => {
       const totalAmount = Number(b.total_amount ?? 0);
       const doctorShare = Number(b.dr_total ?? b.dr_toal ?? 0);
       const nursingHomeShare = Number(b.nh_total ?? 0);
-      const billType = String(b.bill_type || "").trim().toUpperCase();
-      const billDate = toDateOnly(b.bill_date);
-      const billUhid = String(b.uhid || "").trim().toLowerCase();
-      const billDoctor = String(b.consultant || "").trim().toLowerCase();
-      const matchedOpdVisitType =
-        billType === "OPD"
-          ? String(
-              opdRows.find((v) => {
-                const vUhid = String(v.uhid || "").trim().toLowerCase();
-                const vDate = toDateOnly(v.visit_date);
-                const vDoctor = String(v.doctor_name || "").trim().toLowerCase();
-                return vUhid === billUhid && vDate === billDate && (!billDoctor || vDoctor === billDoctor);
-              })?.visit_type || ""
-            ).trim()
-          : "";
-      const visitType = String(
-        matchedOpdVisitType || b.visit_type || (billType === "OPD" ? "Consultation" : b.bill_type) || "-"
-      );
+      const visitType = resolveVisitType(b);
       return {
+        slNo: String(idx + 1),
         doctorName: String(b.consultant || "-"),
         billNo: String(b.bill_no || "-"),
         date: formatDateDdMmYyyy(String(b.bill_date || "-")),
@@ -320,53 +349,36 @@ const Reports = () => {
   const exportBillingExcel = () => {
     const rows = buildBillingExportRows();
     if (!rows.length) return;
-    const headers = [
-      "Doctor Name",
-      "Bill No",
-      "Date",
-      "UHID",
-      "Patient Name",
-      "Visit Type",
-      "Status",
-      "Total Amount",
-      "Doctor's Share",
-      "Nursing Home Share",
-    ];
-    const escapeHtml = (v: string) =>
-      String(v)
-        .replaceAll("&", "&amp;")
-        .replaceAll("<", "&lt;")
-        .replaceAll(">", "&gt;")
-        .replaceAll('"', "&quot;");
-    const bodyRows = rows
-      .map(
-        (r) =>
-          `<tr><td>${escapeHtml(r.doctorName)}</td><td>${escapeHtml(r.billNo)}</td><td>${escapeHtml(
-            r.date
-          )}</td><td>${escapeHtml(r.uhid)}</td><td>${escapeHtml(r.patientName)}</td><td>${escapeHtml(
-            r.visitType
-          )}</td><td>${escapeHtml(r.status)}</td><td>${escapeHtml(r.totalAmount)}</td><td>${escapeHtml(
-            r.doctorShare
-          )}</td><td>${escapeHtml(r.nursingHomeShare)}</td></tr>`
-      )
-      .join("");
-    const totalsRow = `<tr><td colspan="7"><strong>TOTAL</strong></td><td><strong>${billingTotals.totalAmount.toFixed(
-      2
-    )}</strong></td><td><strong>${billingTotals.doctorShare.toFixed(2)}</strong></td><td><strong>${billingTotals.nursingHomeShare.toFixed(
-      2
-    )}</strong></td></tr>`;
-    const html = `<!doctype html><html><head><meta charset="utf-8" /></head><body><table border="1"><thead><tr>${headers
-      .map((h) => `<th>${escapeHtml(h)}</th>`)
-      .join("")}</tr></thead><tbody>${bodyRows}${totalsRow}</tbody></table></body></html>`;
-    const blob = new Blob([html], { type: "application/vnd.ms-excel;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `billing-dashboard-${todayISOInIST()}.xls`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    const data = rows.map((r) => ({
+      "Sl. No.": Number(r.slNo),
+      "Doctor Name": r.doctorName,
+      "Bill No": r.billNo,
+      Date: r.date,
+      UHID: r.uhid,
+      "Patient Name": r.patientName,
+      "Visit Type": r.visitType,
+      Status: r.status,
+      "Total Amount": Number(r.totalAmount),
+      "Doctor's Share": Number(r.doctorShare),
+      "Nursing Home Share": Number(r.nursingHomeShare),
+    }));
+    data.push({
+      "Sl. No.": "",
+      "Doctor Name": "TOTAL",
+      "Bill No": "",
+      Date: "",
+      UHID: "",
+      "Patient Name": "",
+      "Visit Type": "",
+      Status: "",
+      "Total Amount": Number(billingTotals.totalAmount.toFixed(2)),
+      "Doctor's Share": Number(billingTotals.doctorShare.toFixed(2)),
+      "Nursing Home Share": Number(billingTotals.nursingHomeShare.toFixed(2)),
+    } as any);
+    const ws = XLSX.utils.json_to_sheet(data, { skipHeader: false });
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Billing Dashboard");
+    XLSX.writeFile(wb, `billing-dashboard-${todayISOInIST()}.xlsx`);
   };
 
   const exportBillingPdf = () => {
@@ -377,7 +389,7 @@ const Reports = () => {
     const bodyRows = rows
       .map(
         (r) => `<tr>
-          <td>${r.doctorName}</td><td>${r.billNo}</td><td>${r.date}</td><td>${r.uhid}</td><td>${r.patientName}</td>
+          <td>${r.slNo}</td><td>${r.doctorName}</td><td>${r.billNo}</td><td>${r.date}</td><td>${r.uhid}</td><td>${r.patientName}</td>
           <td>${r.visitType}</td><td>${r.status}</td><td>${r.totalAmount}</td><td>${r.doctorShare}</td><td>${r.nursingHomeShare}</td>
         </tr>`
       )
@@ -395,11 +407,11 @@ const Reports = () => {
       <h2>Billing Dashboard</h2>
       <table>
         <thead><tr>
-          <th>Doctor Name</th><th>Bill No</th><th>Date</th><th>UHID</th><th>Patient Name</th><th>Visit Type</th>
+          <th>Sl. No.</th><th>Doctor Name</th><th>Bill No</th><th>Date</th><th>UHID</th><th>Patient Name</th><th>Visit Type</th>
           <th>Status</th><th>Total Amount</th><th>Doctor's Share</th><th>Nursing Home Share</th>
         </tr></thead>
         <tbody>${bodyRows}</tbody>
-        <tfoot><tr><td colspan="7">TOTAL</td><td>${billingTotals.totalAmount.toFixed(2)}</td><td>${billingTotals.doctorShare.toFixed(
+        <tfoot><tr><td colspan="8">TOTAL</td><td>${billingTotals.totalAmount.toFixed(2)}</td><td>${billingTotals.doctorShare.toFixed(
       2
     )}</td><td>${billingTotals.nursingHomeShare.toFixed(2)}</td></tr></tfoot>
       </table>
@@ -494,6 +506,20 @@ const Reports = () => {
                 </select>
               </div>
               <div className="flex items-center gap-2">
+                <label className="text-sm text-muted-foreground">Visit Type</label>
+                <select
+                  className="h-9 rounded-md border bg-background px-2 text-sm disabled:opacity-60"
+                  value={billingVisitTypeFilter}
+                  onChange={(e) => setBillingVisitTypeFilter(e.target.value)}
+                  disabled={String(billingBillTypeFilter || "").trim().toUpperCase() !== "OPD"}
+                >
+                  <option value="ALL">All</option>
+                  {visitTypeOptions.map((vt) => (
+                    <option key={vt} value={vt}>{vt}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-center gap-2">
                 <label className="text-sm text-muted-foreground">From</label>
                 <input
                   type="date"
@@ -555,24 +581,7 @@ const Reports = () => {
                   const totalAmount = Number(b.total_amount ?? 0);
                   const doctorShare = Number(b.dr_total ?? b.dr_toal ?? 0);
                   const nursingHomeShare = Number(b.nh_total ?? 0);
-                  const billType = String(b.bill_type || "").trim().toUpperCase();
-                  const billDate = toDateOnly(b.bill_date);
-                  const billUhid = String(b.uhid || "").trim().toLowerCase();
-                  const billDoctor = String(b.consultant || "").trim().toLowerCase();
-                  const matchedOpdVisitType =
-                    billType === "OPD"
-                      ? String(
-                          opdRows.find((v) => {
-                            const vUhid = String(v.uhid || "").trim().toLowerCase();
-                            const vDate = toDateOnly(v.visit_date);
-                            const vDoctor = String(v.doctor_name || "").trim().toLowerCase();
-                            return vUhid === billUhid && vDate === billDate && (!billDoctor || vDoctor === billDoctor);
-                          })?.visit_type || ""
-                        ).trim()
-                      : "";
-                  const visitType = String(
-                    matchedOpdVisitType || b.visit_type || (billType === "OPD" ? "Consultation" : b.bill_type) || "-"
-                  );
+                  const visitType = resolveVisitType(b);
                   return (
                   <tr key={`${b.bill_no || "bill"}-${idx}`} className="border-b">
                     <td className="px-3 py-2">{idx + 1}</td>

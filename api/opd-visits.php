@@ -107,6 +107,8 @@ function normalize_visit_type($value) {
   if ($k === "report review") return "Report Review";
   if ($k === "minor procedure") return "Minor Procedure";
   if ($k === "blood transfusion") return "Blood Transfusion";
+  if ($k === "drip") return "Drip";
+  if ($k === "loop") return "Loop";
   return "Consultation";
 }
 

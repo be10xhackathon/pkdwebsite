@@ -51,7 +51,7 @@ interface OPDVisit {
   gender: string;
   mobile?: string;
   doctor_name: string;
-  visit_type?: "Consultation" | "Dressing" | "Report Review" | "Minor Procedure" | "Blood Transfusion" | string;
+  visit_type?: "Consultation" | "Dressing" | "Report Review" | "Minor Procedure" | "Blood Transfusion" | "Drip" | "Loop" | string;
   location: string;
   visit_date: string;
   visit_time: string;
@@ -204,7 +204,7 @@ const OPD = () => {
   const [form, setForm] = useState(emptyForm);
   const submitButtonRef = useRef<HTMLButtonElement | null>(null);
   const launchPrefillHandledRef = useRef(false);
-  const visitTypeOptions = ["Consultation", "Dressing", "Report Review", "Minor Procedure", "Blood Transfusion"] as const;
+  const visitTypeOptions = ["Consultation", "Dressing", "Report Review", "Minor Procedure", "Blood Transfusion", "Drip", "Loop"] as const;
 
   const patientOptions = useMemo(
     () => patients.filter((p) => p.patientCode && p.name).sort((a, b) => a.name.localeCompare(b.name)),
@@ -778,6 +778,8 @@ const OPD = () => {
                     <SelectItem value="Report Review">Report Review</SelectItem>
                     <SelectItem value="Minor Procedure">Minor Procedure</SelectItem>
                     <SelectItem value="Blood Transfusion">Blood Transfusion</SelectItem>
+                    <SelectItem value="Drip">Drip</SelectItem>
+                    <SelectItem value="Loop">Loop</SelectItem>
                   </SelectContent>
                 </Select>
               </div>

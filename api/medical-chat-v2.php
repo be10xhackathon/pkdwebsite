@@ -2,7 +2,9 @@
 date_default_timezone_set('Asia/Kolkata');
 header('Content-Type: application/json');
 
-if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+$method = strtoupper((string)($_SERVER['REQUEST_METHOD'] ?? 'GET'));
+$diagQuery = (string)($_GET['diag'] ?? '');
+if ($method !== 'POST' && $diagQuery !== 'status') {
   http_response_code(405);
   echo json_encode(['message' => 'Method not allowed']);
   exit;
@@ -85,6 +87,8 @@ function resolve_config_value(string $key, ?string $default = null): ?string {
   $candidates = [];
   $fromGetEnv = getenv($key);
   if ($fromGetEnv !== false && $fromGetEnv !== null && trim((string)$fromGetEnv) !== '') $candidates[] = (string)$fromGetEnv;
+  $redirectKey = 'REDIRECT_' . $key;
+  if (isset($_SERVER[$redirectKey]) && trim((string)$_SERVER[$redirectKey]) !== '') $candidates[] = (string)$_SERVER[$redirectKey];
   if (isset($_SERVER[$key]) && trim((string)$_SERVER[$key]) !== '') $candidates[] = (string)$_SERVER[$key];
   if (isset($_ENV[$key]) && trim((string)$_ENV[$key]) !== '') $candidates[] = (string)$_ENV[$key];
 
@@ -97,6 +101,29 @@ function resolve_config_value(string $key, ?string $default = null): ?string {
       dirname(__DIR__) . '/server/.env',
       dirname(dirname(__DIR__)) . '/.env',
     ];
+    $docRoot = trim((string)($_SERVER['DOCUMENT_ROOT'] ?? ''));
+    if ($docRoot !== '') {
+      $paths[] = rtrim($docRoot, '/\\') . '/.env';
+      $paths[] = dirname(rtrim($docRoot, '/\\')) . '/.env';
+    }
+    $scriptPath = trim((string)($_SERVER['SCRIPT_FILENAME'] ?? ''));
+    if ($scriptPath !== '') {
+      $scriptDir = dirname($scriptPath);
+      $paths[] = $scriptDir . '/.env';
+      $paths[] = dirname($scriptDir) . '/.env';
+      $paths[] = dirname(dirname($scriptDir)) . '/.env';
+    }
+    $home = trim((string)(getenv('HOME') ?: getenv('USERPROFILE') ?: ''));
+    if ($home !== '') {
+      $paths[] = rtrim($home, '/\\') . '/.env';
+      $paths[] = rtrim($home, '/\\') . '/domains/pkdnursinghome.com/.env';
+      $paths[] = rtrim($home, '/\\') . '/domains/pkdnursinghome.com/public_html/.env';
+    }
+    // Common shared-hosting locations (Hostinger/cPanel style)
+    $paths[] = '/home/u866320482/.env';
+    $paths[] = '/home/u866320482/domains/pkdnursinghome.com/.env';
+    $paths[] = '/home/u866320482/domains/pkdnursinghome.com/public_html/.env';
+    $paths = array_values(array_unique(array_filter($paths, fn($p) => is_string($p) && trim($p) !== '')));
     foreach ($paths as $p) {
       $envCache = array_merge($envCache, load_env_file_values($p));
     }
@@ -106,6 +133,41 @@ function resolve_config_value(string $key, ?string $default = null): ?string {
   foreach ($candidates as $v) {
     $clean = trim($v);
     if ($clean !== '') return $clean;
+  }
+  return $default;
+}
+
+function resolve_first_config_value(array $keys, ?string $default = null): ?string {
+  foreach ($keys as $k) {
+    $v = resolve_config_value((string)$k);
+    if ($v !== null && trim($v) !== '') return $v;
+  }
+  // Fallback: discover any env key that looks like Gemini/GenAI API key.
+  foreach ($_SERVER as $k => $v) {
+    $kk = (string)$k;
+    if (!preg_match('/(gemini|genai|google).*(api)?.*key/i', $kk)) continue;
+    $vv = trim((string)$v);
+    if ($vv !== '') return $vv;
+  }
+  foreach ($_ENV as $k => $v) {
+    $kk = (string)$k;
+    if (!preg_match('/(gemini|genai|google).*(api)?.*key/i', $kk)) continue;
+    $vv = trim((string)$v);
+    if ($vv !== '') return $vv;
+  }
+  if (function_exists('getenv')) {
+    foreach ([
+      'GEMINI_API_KEY',
+      'GOOGLE_API_KEY',
+      'GOOGLE_GENAI_API_KEY',
+      'GENAI_API_KEY',
+      'GOOGLE_GEMINI_API_KEY',
+      'GEMINI_KEY',
+      'API_KEY',
+    ] as $name) {
+      $val = getenv($name);
+      if ($val !== false && trim((string)$val) !== '') return trim((string)$val);
+    }
   }
   return $default;
 }
@@ -544,7 +606,8 @@ function classify_intent(string $question): string {
     'vomit','nausea','diarrhea','loose motion','constipation','acidity','gastric','stomach','abdominal',
     'dehydration','chest pain','breath','breathing','asthma','wheezing','bp','blood pressure','hypertension',
     'sugar','diabetes','urine','uti','burn','wound','injury','sprain','fracture','allergy','rash','itching',
-    'pregnancy','antenatal','child','baby','pediatric','infection','first aid','symptom','treatment','medicine'
+    'pregnancy','antenatal','child','baby','pediatric','infection','first aid','symptom','treatment','medicine',
+    'report','prescription','lab report','blood test','scan','xray','x-ray','mri','ct','investigation','cbc','lft','rft','ecg'
   ];
   $websiteTokens = ['website', 'site', 'about', 'contact', 'address', 'timing', 'hours', 'hospital', 'hospital name', 'name of hospital', 'where', 'located', 'location'];
 
@@ -569,12 +632,204 @@ function classify_intent(string $question): string {
   return 'general';
 }
 
+function website_kb_answer_with_section(string $question, string $websiteKb): ?array {
+  $q = strtolower(trim($question));
+  if ($q === '') return null;
+
+  $kb = trim($websiteKb);
+  $kbLc = strtolower($kb);
+
+  $defaultName = "PKD Nursing Home and Laparoscopic Centre";
+  $defaultAddress = "77, Mahatma Gandhi Mandapam Street, Pollachi-642001";
+  $defaultPhone = "04259-226848";
+  $defaultMobile = "72005-16848";
+  $defaultHours = "Mon-Sun, 9:30 AM - 9:30 PM";
+
+  if (str_contains($q, 'hospital name') || str_contains($q, 'name of hospital') || $q === 'hospital name') {
+    return ['text' => "Hospital name: " . website_hospital_name($websiteKb) . ".", 'section' => 'Home'];
+  }
+
+  if (str_contains($q, 'where') || str_contains($q, 'location') || str_contains($q, 'address') || str_contains($q, 'located')) {
+    if ($kb !== '' && preg_match('/77[^\\n\\r]{0,120}pollachi[^\\n\\r]{0,40}642001/i', $kb, $m)) {
+      return ['text' => "Address: " . trim((string)$m[0]) . ".", 'section' => 'Contact'];
+    }
+    return ['text' => "{$defaultName} is located at {$defaultAddress}.", 'section' => 'Contact'];
+  }
+
+  if (str_contains($q, 'phone') || str_contains($q, 'mobile') || str_contains($q, 'contact') || str_contains($q, 'call')) {
+    $phone = $defaultPhone;
+    $mobile = $defaultMobile;
+    if ($kb !== '') {
+      if (preg_match('/(?:phone|reception)[:\s\-]*([0-9\-\s]{8,20})/i', $kb, $p)) {
+        $phone = trim((string)$p[1]);
+      }
+      if (preg_match('/(?:mobile)[:\s\-]*([0-9\-\s]{8,20})/i', $kb, $m)) {
+        $mobile = trim((string)$m[1]);
+      }
+    }
+    return ['text' => "Contact details: Phone {$phone}, Mobile {$mobile}.", 'section' => 'Contact'];
+  }
+
+  if (str_contains($q, 'timing') || str_contains($q, 'hours') || str_contains($q, 'opd time') || str_contains($q, 'open')) {
+    if ($kbLc !== '' && preg_match('/opd[^\\n\\r]{0,80}(?:am|pm)/i', $kb, $m)) {
+      return ['text' => "OPD timings: " . trim((string)$m[0]) . ".", 'section' => 'Contact'];
+    }
+    return ['text' => "OPD timings: {$defaultHours}.", 'section' => 'Contact'];
+  }
+
+  if (str_contains($q, 'emergency') || str_contains($q, '24/7')) {
+    if ($kbLc !== '' && (str_contains($kbLc, '24/7') || str_contains($kbLc, '24x7'))) {
+      return ['text' => "Emergency support is available 24/7 at {$defaultName}.", 'section' => 'Contact'];
+    }
+    return ['text' => "For emergency care, please contact {$defaultName} immediately at {$defaultPhone}.", 'section' => 'Contact'];
+  }
+
+  if (str_contains($q, 'service') || str_contains($q, 'special') || str_contains($q, 'department')) {
+    if ($kbLc !== '') {
+      $known = ['gynaec', 'ent', 'plastic', 'surgery', 'medicine', 'pediatrics', 'laparoscopic', 'urology', 'ortho', 'derma'];
+      $found = [];
+      foreach ($known as $kword) {
+        if (str_contains($kbLc, $kword)) $found[] = ucfirst($kword);
+      }
+      if (count($found) > 0) {
+        return ['text' => "Services/specialties include: " . implode(', ', array_unique($found)) . ".", 'section' => 'Services'];
+      }
+    }
+    return ['text' => "Please check services at https://pkdnursinghome.com/ for the latest specialty list.", 'section' => 'Services'];
+  }
+
+  if (str_contains($q, 'doctor') || str_contains($q, 'consultant')) {
+    if ($kbLc !== '' && preg_match('/dr\.?\s+[a-z\.\s]{3,40}/i', $kb, $m)) {
+      return ['text' => "Doctor information is available on the website. Example: " . trim((string)$m[0]) . ".", 'section' => 'Doctors'];
+    }
+    return ['text' => "Please check Find a Doctor section at https://pkdnursinghome.com/ for latest doctor details.", 'section' => 'Doctors'];
+  }
+
+  if (str_contains($q, 'website') || str_contains($q, 'about') || str_contains($q, 'hospital info') || str_contains($q, 'pkd nursing')) {
+    return ['text' => website_summary_text($websiteKb), 'section' => 'Home'];
+  }
+
+  return null;
+}
+
+function website_kb_answer(string $question, string $websiteKb): ?string {
+  $x = website_kb_answer_with_section($question, $websiteKb);
+  if (!is_array($x)) return null;
+  return (string)($x['text'] ?? '');
+}
+
+function is_document_analysis_query(string $question): bool {
+  $q = strtolower(trim($question));
+  if ($q === '') return false;
+  $tokens = [
+    'analyze attached', 'analyse attached', 'analyze report', 'analyse report',
+    'analyze prescription', 'analyse prescription', 'medical report', 'prescription',
+    'lab report', 'blood report', 'read this report', 'read this prescription'
+  ];
+  foreach ($tokens as $t) {
+    if (str_contains($q, $t)) return true;
+  }
+  return false;
+}
+
 function sql_grounded_answer(string $question, array $rt): ?array {
   $q = strtolower(trim($question));
   $today = (string)($rt['today'] ?? date('Y-m-d'));
   $citations = [];
 
+  $normalizeName = function (string $v): string {
+    $v = strtolower(trim($v));
+    $v = preg_replace('/\bdr\.?\b/i', ' ', $v);
+    $v = preg_replace('/[^a-z0-9\s]/', ' ', (string)$v);
+    $v = preg_replace('/\s+/', ' ', (string)$v);
+    return trim((string)$v);
+  };
+
+  $extractDoctorToken = function (string $qText) use ($normalizeName): string {
+    if (preg_match('/\bdr\.?\s+([a-z][a-z\.\s]{1,40})/i', $qText, $m)) {
+      $tok = $normalizeName((string)$m[1]);
+      if ($tok !== '') return $tok;
+    }
+    if (preg_match('/\bfor\s+([a-z][a-z\.\s]{2,40})$/i', $qText, $m2)) {
+      $tok = $normalizeName((string)$m2[1]);
+      if ($tok !== '') return $tok;
+    }
+    return '';
+  };
+
+  $matchDoctorName = function (string $qText, array $doctorList) use ($normalizeName, $extractDoctorToken): ?string {
+    $qNorm = $normalizeName($qText);
+    $token = $extractDoctorToken($qText);
+    $best = null;
+    $bestScore = 0;
+    foreach ($doctorList as $doc) {
+      $docRaw = trim((string)$doc);
+      if ($docRaw === '') continue;
+      $docNorm = $normalizeName($docRaw);
+      if ($docNorm === '') continue;
+      $score = 0;
+      if ($token !== '' && str_contains($docNorm, $token)) $score += 4;
+      $parts = array_values(array_filter(explode(' ', $docNorm), fn($t) => strlen($t) >= 3));
+      foreach ($parts as $p) {
+        if (str_contains($qNorm, $p)) $score++;
+      }
+      if ($score > $bestScore) {
+        $bestScore = $score;
+        $best = $docRaw;
+      }
+    }
+    return $bestScore > 0 ? $best : null;
+  };
+
   if (str_contains($q, 'opd')) {
+    $isThisMonth = str_contains($q, 'this month') || str_contains($q, 'monthly') || str_contains($q, 'monthwise') || str_contains($q, 'for month');
+    if ($isThisMonth) {
+      $pdo = open_db_optional();
+      if ($pdo) {
+        try {
+          $stmt = $pdo->query(
+            "SELECT COUNT(*) AS c
+             FROM opd_visits
+             WHERE YEAR(visit_date) = YEAR(CURDATE())
+               AND MONTH(visit_date) = MONTH(CURDATE())"
+          );
+          $row = $stmt ? $stmt->fetch(PDO::FETCH_ASSOC) : [];
+          $count = (int)($row['c'] ?? 0);
+          $monthLabel = (new DateTime('now', new DateTimeZone('Asia/Kolkata')))->format('Y-m');
+          $text = "OPD visits this month ({$monthLabel}): {$count}.";
+          $citations[] = ['source' => 'opd_visits', 'note' => 'COUNT(*) where visit_date in current month'];
+          return ['text' => $text, 'citations' => $citations];
+        } catch (Throwable $e) {
+          // fallback to day logic below
+        }
+      }
+    }
+    $doctorAsked = str_contains($q, 'dr') || str_contains($q, 'doctor') || preg_match('/\bfor\s+[a-z]/', $q);
+    if ($doctorAsked) {
+      $doctors = is_array($rt['doctors'] ?? null) ? $rt['doctors'] : [];
+      $matchedDoctor = $matchDoctorName($question, $doctors);
+      if ($matchedDoctor !== null) {
+        $pdo = open_db_optional();
+        if ($pdo) {
+          try {
+            $stmt = $pdo->prepare(
+              "SELECT COUNT(*) AS c
+               FROM opd_visits
+               WHERE DATE(visit_date) = CURDATE()
+                 AND LOWER(doctor_name) LIKE LOWER(?)"
+            );
+            $stmt->execute(['%' . trim((string)$matchedDoctor) . '%']);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            $count = (int)($row['c'] ?? 0);
+            $text = "OPD visits today for {$matchedDoctor} ({$today}): {$count}.";
+            $citations[] = ['source' => 'opd_visits', 'note' => 'COUNT(*) where visit_date=today and doctor_name filter'];
+            return ['text' => $text, 'citations' => $citations];
+          } catch (Throwable $e) {
+            // fallback to generic count below
+          }
+        }
+      }
+    }
     $text = "OPD visits today ({$today}): " . (string)($rt['opd_today'] ?? 0) . ".";
     $citations[] = ['source' => 'opd_visits', 'note' => 'COUNT(*) where visit_date=today'];
     return ['text' => $text, 'citations' => $citations];
@@ -592,6 +847,29 @@ function sql_grounded_answer(string $question, array $rt): ?array {
     return ['text' => $text, 'citations' => $citations];
   }
   if (str_contains($q, 'bill') || str_contains($q, 'billing') || str_contains($q, 'revenue') || str_contains($q, 'collection')) {
+    $isThisMonth = str_contains($q, 'this month') || str_contains($q, 'monthly') || str_contains($q, 'monthwise') || str_contains($q, 'for month');
+    if ($isThisMonth) {
+      $pdo = open_db_optional();
+      if ($pdo) {
+        try {
+          $stmt = $pdo->query(
+            "SELECT COUNT(*) AS bills, COALESCE(SUM(total_amount),0) AS amount
+             FROM bills_master
+             WHERE YEAR(bill_date) = YEAR(CURDATE())
+               AND MONTH(bill_date) = MONTH(CURDATE())"
+          );
+          $row = $stmt ? $stmt->fetch(PDO::FETCH_ASSOC) : [];
+          $bills = (int)($row['bills'] ?? 0);
+          $amount = (float)($row['amount'] ?? 0);
+          $monthLabel = (new DateTime('now', new DateTimeZone('Asia/Kolkata')))->format('Y-m');
+          $text = "Billing this month ({$monthLabel}) - Bills: {$bills}, Amount: " . rtrim(rtrim(number_format($amount, 2, '.', ''), '0'), '.') . ".";
+          $citations[] = ['source' => 'bills_master', 'note' => 'COUNT(*), SUM(total_amount) where bill_date in current month'];
+          return ['text' => $text, 'citations' => $citations];
+        } catch (Throwable $e) {
+          // fallback to today summary below
+        }
+      }
+    }
     $text = "Billing today ({$today}) - Bills: " . (string)($rt['bills_today'] ?? 0)
       . ", Amount: " . (string)($rt['billed_amount_today'] ?? 0) . ".";
     $citations[] = ['source' => 'bills_master', 'note' => 'bill count and sum(total_amount) for today'];
@@ -692,8 +970,29 @@ function rag_chunk_citations(array $ctxChunks): array {
   return $out;
 }
 
-function local_rag_fallback_answer(string $intent, string $question, string $websiteKb, array $rt, array $ragMatches): array {
+function local_rag_fallback_answer(string $intent, string $question, string $websiteKb, array $rt, array $ragMatches, bool $hasAttachment = false): array {
   $q = strtolower(trim($question));
+  $websiteSpecific = website_kb_answer_with_section($question, $websiteKb);
+  if (is_array($websiteSpecific)) {
+    $section = trim((string)($websiteSpecific['section'] ?? 'Home'));
+    return [
+      'text' => (string)($websiteSpecific['text'] ?? ''),
+      'citations' => [['source' => 'website', 'note' => "pkdnursinghome.com section: {$section}"]],
+    ];
+  }
+
+  if (is_document_analysis_query($q)) {
+    if ($hasAttachment) {
+      return [
+        'text' => "I received your attachment. I could not complete full report analysis right now. Please retry once; if it still fails, upload a clear image/PDF/text and I will summarize findings, abnormal values, medicines, cautions, and next steps.",
+        'citations' => [['source' => 'attachment', 'note' => 'document analysis request detected']],
+      ];
+    }
+    return [
+      'text' => "Please attach the medical report or prescription file, then ask again. I will summarize key findings, abnormal values, medicine details, cautions, and next steps.",
+      'citations' => [['source' => 'attachment', 'note' => 'no file attached']],
+    ];
+  }
 
   if ((str_contains($q, 'time') && (str_contains($q, 'now') || str_contains($q, 'current') || str_contains($q, 'what is')))
     || str_contains($q, 'time now')
@@ -799,7 +1098,7 @@ function local_rag_fallback_answer(string $intent, string $question, string $web
   ];
 }
 
-function generic_free_assistant_response(array $messages, string $websiteKb, array $rt): string {
+function generic_free_assistant_response(array $messages, string $websiteKb, array $rt, bool $hasAttachment = false): string {
   $q = strtolower(trim(last_user_message($messages)));
   $today = (string)($rt['today'] ?? date('Y-m-d'));
   $opdToday = (string)($rt['opd_today'] ?? 0);
@@ -814,6 +1113,20 @@ function generic_free_assistant_response(array $messages, string $websiteKb, arr
 
   if ($q === '') {
     return "Ask one specific query, for example: 'How many OPD today?', 'Appointments today?', 'List doctors', or 'Website info'.";
+  }
+
+  $websiteSpecific = website_kb_answer_with_section($q, $websiteKb);
+  if (is_array($websiteSpecific)) {
+    $txt = trim((string)($websiteSpecific['text'] ?? ''));
+    $section = trim((string)($websiteSpecific['section'] ?? 'Home'));
+    return $txt . "\nSection: " . $section;
+  }
+
+  if (is_document_analysis_query($q)) {
+    if ($hasAttachment) {
+      return "Document analysis request received. I can summarize key findings, abnormal values, medicines, cautions, and next steps from the attached file.";
+    }
+    return "Please attach the medical report/prescription file and ask again to analyze it.";
   }
 
   $templatedMedical = medical_template_response($q);
@@ -937,18 +1250,42 @@ function build_conversation_text(array $messages): string {
   return implode("\n", $lines);
 }
 
+function normalize_attachment($raw): ?array {
+  if (!is_array($raw)) return null;
+  $name = trim((string)($raw['name'] ?? ''));
+  $mime = trim((string)($raw['mime'] ?? 'application/octet-stream'));
+  $text = trim((string)($raw['text'] ?? ''));
+  $base64 = trim((string)($raw['base64'] ?? ''));
+  if ($name === '' && $text === '' && $base64 === '') return null;
+  if ($base64 !== '') {
+    $base64 = preg_replace('/\s+/', '', $base64);
+    if (strlen((string)$base64) > 8 * 1024 * 1024) {
+      $base64 = '';
+    }
+  }
+  if (strlen($text) > 20000) $text = substr($text, 0, 20000);
+  return [
+    'name' => $name !== '' ? $name : 'attachment',
+    'mime' => $mime !== '' ? $mime : 'application/octet-stream',
+    'text' => $text,
+    'base64' => $base64,
+  ];
+}
+
 function call_gemini_response(
   array $messages,
   string $websiteKb,
   string $realtimeSnapshot,
   string $geminiKey,
-  string $geminiModel
+  string $geminiModel,
+  ?array $attachment = null
 ): ?string {
   $systemInstruction = "You are a professional clinical assistant for PKD Nursing Home. "
     . "Answer concisely and specifically to the user's question. "
     . "Do not provide unrelated metrics or full summaries unless explicitly requested. "
     . "Keep response to a maximum of 3 short bullet points or 2 short sentences. "
     . "Use website and realtime DB context when relevant. "
+    . "If a medical report/prescription is attached, analyze it in this order: key findings, abnormal values, medicine summary, cautions, next steps. "
     . "For diagnosis/treatment decisions, advise physician consultation.";
   $conversation = build_conversation_text($messages);
   $contextParts = [];
@@ -960,21 +1297,39 @@ function call_gemini_response(
   }
   $contextBlock = implode("\n\n", $contextParts);
 
-  $payload = [
-    "contents" => [
-      [
-        "role" => "user",
-        "parts" => [
-          ["text" => "SYSTEM INSTRUCTION:\n" . $systemInstruction],
-          ["text" => $contextBlock !== '' ? $contextBlock : "No external context available."],
-          ["text" => "Conversation:\n" . $conversation],
-          ["text" => "Now answer only the latest user question. Do not include unrelated data."],
+  $parts = [
+    ["text" => "SYSTEM INSTRUCTION:\n" . $systemInstruction],
+    ["text" => $contextBlock !== '' ? $contextBlock : "No external context available."],
+  ];
+  if (is_array($attachment)) {
+    $attText = trim((string)($attachment['text'] ?? ''));
+    $attName = trim((string)($attachment['name'] ?? 'attachment'));
+    $attMime = trim((string)($attachment['mime'] ?? 'application/octet-stream'));
+    if ($attText !== '') {
+      $parts[] = ["text" => "Attached file text ({$attName}):\n" . $attText];
+    }
+    $attBase64 = trim((string)($attachment['base64'] ?? ''));
+    if ($attBase64 !== '') {
+      $parts[] = [
+        "inline_data" => [
+          "mime_type" => $attMime,
+          "data" => $attBase64,
         ],
-      ],
-    ],
+      ];
+      $parts[] = ["text" => "Attached file: {$attName}. Please analyze this report/prescription carefully."];
+    }
+  }
+  $parts[] = ["text" => "Conversation:\n" . $conversation];
+  $parts[] = ["text" => "Now answer only the latest user question. Do not include unrelated data."];
+
+  $payload = [
+    "contents" => [[
+      "role" => "user",
+      "parts" => $parts,
+    ]],
     "generationConfig" => [
       "temperature" => 0.3,
-      "maxOutputTokens" => 800,
+      "maxOutputTokens" => 1000,
     ],
   ];
 
@@ -1009,6 +1364,284 @@ function call_gemini_response(
   return $out !== '' ? $out : null;
 }
 
+function call_gemini_document_response(
+  string $latestQuestion,
+  string $geminiKey,
+  string $geminiModel,
+  ?array $attachment = null
+): ?string {
+  $parts = [[
+    "text" => "You are a clinical assistant. Analyze the attached report/prescription. "
+      . "Return only: Key findings, Abnormal values, Medicine/Test summary, Cautions, Next steps. "
+      . "Keep it concise and safe. If uncertain, say so."
+  ]];
+
+  $q = trim($latestQuestion);
+  if ($q !== '') {
+    $parts[] = ["text" => "User question: " . $q];
+  }
+
+  if (is_array($attachment)) {
+    $attText = trim((string)($attachment['text'] ?? ''));
+    if ($attText !== '') {
+      $parts[] = ["text" => "Extracted document text:\n" . $attText];
+    }
+    $attBase64 = trim((string)($attachment['base64'] ?? ''));
+    $attMime = trim((string)($attachment['mime'] ?? 'application/octet-stream'));
+    if ($attBase64 !== '') {
+      $parts[] = [
+        "inline_data" => [
+          "mime_type" => $attMime,
+          "data" => $attBase64,
+        ],
+      ];
+    }
+  }
+
+  $payload = [
+    "contents" => [[
+      "role" => "user",
+      "parts" => $parts,
+    ]],
+    "generationConfig" => [
+      "temperature" => 0.2,
+      "maxOutputTokens" => 1200,
+    ],
+  ];
+
+  $url = "https://generativelanguage.googleapis.com/v1beta/models/"
+    . rawurlencode($geminiModel)
+    . ":generateContent?key="
+    . rawurlencode($geminiKey);
+
+  $ch = curl_init($url);
+  curl_setopt_array($ch, [
+    CURLOPT_POST => true,
+    CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+    CURLOPT_POSTFIELDS => json_encode($payload),
+    CURLOPT_RETURNTRANSFER => true,
+    CURLOPT_TIMEOUT => 45,
+  ]);
+  $raw = curl_exec($ch);
+  $status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+  curl_close($ch);
+  if ($raw === false || $status < 200 || $status >= 300) {
+    $errResp = is_string($raw) ? json_decode($raw, true) : null;
+    $errMsg = trim((string)($errResp['error']['message'] ?? ''));
+    if ($errMsg !== '') {
+      return "Attachment analysis API error: " . $errMsg;
+    }
+    return null;
+  }
+
+  $resp = json_decode($raw, true);
+  if (!is_array($resp)) return null;
+  $parts = $resp['candidates'][0]['content']['parts'] ?? null;
+  if (!is_array($parts)) {
+    $blockReason = trim((string)($resp['promptFeedback']['blockReason'] ?? ''));
+    if ($blockReason !== '') {
+      return "Attachment analysis was blocked by model safety filter: " . $blockReason;
+    }
+    $modelMsg = trim((string)($resp['candidates'][0]['finishMessage'] ?? $resp['candidates'][0]['finishReason'] ?? ''));
+    if ($modelMsg !== '') {
+      return "Attachment analysis could not produce text output: " . $modelMsg;
+    }
+    return null;
+  }
+  $texts = [];
+  foreach ($parts as $p) {
+    $t = trim((string)($p['text'] ?? ''));
+    if ($t !== '') $texts[] = $t;
+  }
+  $out = trim(implode("\n", $texts));
+  return $out !== '' ? $out : null;
+}
+
+function call_openai_document_fallback(string $openaiKey, ?array $attachment = null): ?string {
+  if (!is_array($attachment)) return null;
+  $attText = trim((string)($attachment['text'] ?? ''));
+  $attBase64 = trim((string)($attachment['base64'] ?? ''));
+  $attMime = trim((string)($attachment['mime'] ?? 'application/octet-stream'));
+  $model = resolve_config_value('OPENAI_MODEL');
+  if (!$model) $model = 'gpt-4o-mini';
+
+  $userContent = [];
+  $userContent[] = [
+    'type' => 'text',
+    'text' => "Analyze this medical report/prescription and return:\n"
+      . "1) Key findings\n2) Abnormal values\n3) Medicines/tests\n4) Cautions\n5) Next steps.\n"
+      . "Keep it concise and clinically safe.",
+  ];
+  if ($attText !== '') {
+    $userContent[] = ['type' => 'text', 'text' => "Extracted report text:\n" . $attText];
+  }
+  if ($attBase64 !== '' && str_starts_with($attMime, 'image/')) {
+    $userContent[] = [
+      'type' => 'image_url',
+      'image_url' => ['url' => 'data:' . $attMime . ';base64,' . $attBase64],
+    ];
+  }
+  if (count($userContent) <= 1) return null;
+
+  $payload = json_encode([
+    'model' => $model,
+    'messages' => [
+      ['role' => 'system', 'content' => 'You are a clinical assistant. Do not diagnose. Summarize clearly and safely.'],
+      ['role' => 'user', 'content' => $userContent],
+    ],
+    'temperature' => 0.2,
+  ]);
+  $ch = curl_init('https://api.openai.com/v1/chat/completions');
+  curl_setopt_array($ch, [
+    CURLOPT_POST => true,
+    CURLOPT_HTTPHEADER => [
+      'Content-Type: application/json',
+      'Authorization: Bearer ' . $openaiKey,
+    ],
+    CURLOPT_POSTFIELDS => $payload,
+    CURLOPT_RETURNTRANSFER => true,
+    CURLOPT_TIMEOUT => 40,
+  ]);
+  $raw = curl_exec($ch);
+  $status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+  curl_close($ch);
+  $resp = $raw ? json_decode($raw, true) : null;
+  if ($raw === false) return "OPENAI_ERROR: request_failed";
+  if ($status < 200 || $status >= 300 || !is_array($resp)) {
+    $err = trim((string)($resp['error']['message'] ?? ''));
+    return "OPENAI_ERROR: " . ($err !== '' ? $err : ("status_" . $status));
+  }
+  $content = trim((string)($resp['choices'][0]['message']['content'] ?? ''));
+  if ($content === '') return "OPENAI_ERROR: empty_response";
+  return $content;
+}
+
+function analyze_document_text_fallback(string $text): ?string {
+  $clean = trim(preg_replace('/\s+/', ' ', $text));
+  if ($clean === '') return null;
+  $lower = strtolower($clean);
+
+  $sentences = preg_split('/(?<=[\.\!\?])\s+/', $clean) ?: [];
+  $keyFindings = [];
+  foreach ($sentences as $s) {
+    $s = trim($s);
+    if ($s === '') continue;
+    if (preg_match('/\b(hb|hemoglobin|wbc|rbc|platelet|creatinine|urea|glucose|sugar|bp|spo2|pulse|temperature|fever|diagnosis|impression|finding)\b/i', $s)) {
+      $keyFindings[] = $s;
+    }
+    if (count($keyFindings) >= 3) break;
+  }
+  if (count($keyFindings) === 0) {
+    $preview = array_slice($sentences, 0, 2);
+    $keyFindings = array_values(array_filter(array_map('trim', $preview)));
+  }
+
+  $abnormal = [];
+  if (preg_match_all('/\b([A-Za-z][A-Za-z\s\/%-]{1,30})[:\-\s]+([<>]?\s?\d+(?:\.\d+)?)\s*([A-Za-z%\/]+)?\b/', $text, $m, PREG_SET_ORDER)) {
+    foreach ($m as $row) {
+      $label = trim((string)$row[1]);
+      $value = trim((string)$row[2]);
+      $unit = trim((string)($row[3] ?? ''));
+      if ($label === '' || $value === '') continue;
+      $abnormal[] = $label . ': ' . $value . ($unit !== '' ? (' ' . $unit) : '');
+      if (count($abnormal) >= 5) break;
+    }
+  }
+
+  $meds = [];
+  if (preg_match_all('/\b(tab|tablet|cap|capsule|syrup|inj|injection|ointment|drops|od|bd|tid|qhs)\b[^\n\.]{0,80}/i', $text, $mm)) {
+    foreach ($mm[0] as $hit) {
+      $v = trim(preg_replace('/\s+/', ' ', (string)$hit));
+      if ($v !== '') $meds[] = $v;
+      if (count($meds) >= 4) break;
+    }
+  }
+
+  $out = [];
+  $out[] = "Key findings:";
+  foreach ($keyFindings as $k) $out[] = "- " . $k;
+  $out[] = "";
+  $out[] = "Abnormal values (extracted):";
+  if (count($abnormal) > 0) {
+    foreach ($abnormal as $a) $out[] = "- " . $a;
+  } else {
+    $out[] = "- Could not reliably detect numeric abnormalities from text.";
+  }
+  $out[] = "";
+  $out[] = "Medicines/tests mentioned:";
+  if (count($meds) > 0) {
+    foreach ($meds as $m1) $out[] = "- " . $m1;
+  } else {
+    $out[] = "- Not clearly identified from extracted text.";
+  }
+  $out[] = "";
+  $out[] = "Cautions:";
+  $out[] = "- This is an automated summary from extracted text and may miss context.";
+  $out[] = "- Please confirm with treating doctor before treatment decisions.";
+  $out[] = "";
+  $out[] = "Next steps:";
+  $out[] = "- Share this report with your doctor for clinical interpretation.";
+  $out[] = "- If severe symptoms are present, seek emergency care immediately.";
+  if (str_contains($lower, 'fever')) {
+    $out[] = "- For persistent/high fever (>48 hours), arrange in-person review.";
+  }
+
+  return implode("\n", $out);
+}
+
+function extract_text_from_pdf_base64(string $base64): string {
+  $base64 = preg_replace('/\s+/', '', $base64);
+  if (!is_string($base64) || $base64 === '') return '';
+  $raw = base64_decode($base64, true);
+  if (!is_string($raw) || $raw === '' || !str_starts_with($raw, '%PDF')) return '';
+
+  $texts = [];
+
+  if (preg_match_all('/\(([^\\)]{2,500})\)\s*Tj/s', $raw, $m1)) {
+    foreach (($m1[1] ?? []) as $chunk) {
+      $t = trim((string)$chunk);
+      if ($t !== '') $texts[] = $t;
+      if (count($texts) > 400) break;
+    }
+  }
+
+  if (preg_match_all('/\[(.*?)\]\s*TJ/s', $raw, $m2)) {
+    foreach (($m2[1] ?? []) as $block) {
+      if (preg_match_all('/\(([^\\)]{1,300})\)/s', (string)$block, $in)) {
+        foreach (($in[1] ?? []) as $chunk) {
+          $t = trim((string)$chunk);
+          if ($t !== '') $texts[] = $t;
+          if (count($texts) > 700) break 2;
+        }
+      }
+    }
+  }
+
+  // If page content is image-only/scanned, extracting from raw ASCII creates noisy PDF metadata.
+  // Do not use raw binary fallback; instead return empty and let caller request clearer/OCR text.
+  if (count($texts) === 0) return '';
+
+  $joined = implode("\n", $texts);
+  $collapsed = trim((string)preg_replace('/\s+/', ' ', $joined));
+  if ($collapsed === '') return '';
+
+  $noiseTokens = [
+    '/XObject', '/Subtype', '/Filter', '/DCTDecode', '/DeviceRGB',
+    '/BitsPerComponent', 'Interpolate', '%PDF', 'obj', 'endobj', 'stream', 'endstream'
+  ];
+  $noiseHits = 0;
+  foreach ($noiseTokens as $tok) {
+    if (stripos($collapsed, $tok) !== false) $noiseHits++;
+  }
+
+  $alphaCount = preg_match_all('/[A-Za-z]/', $collapsed);
+  $spaceCount = substr_count($collapsed, ' ');
+  $looksReadable = $alphaCount !== false && $alphaCount > 120 && $spaceCount > 20;
+
+  if ($noiseHits >= 3 || !$looksReadable) return '';
+  return substr($collapsed, 0, 20000);
+}
+
 $body = read_json_body();
 $messages = $body['messages'] ?? [];
 if (!is_array($messages)) $messages = [];
@@ -1025,7 +1658,31 @@ if (count($messages) === 0 && isset($body['_raw'])) {
     }
   }
 }
+$assistantMode = strtolower((string)(resolve_config_value('CHAT_ASSISTANT_MODE', 'rag') ?? 'rag'));
+$openaiKey = resolve_config_value('OPENAI_API_KEY');
+$geminiKey = resolve_first_config_value([
+  'GEMINI_API_KEY',
+  'GOOGLE_API_KEY',
+  'GOOGLE_GENAI_API_KEY',
+  'GEMINI_KEY',
+  'GOOGLE_GEMINI_API_KEY',
+  'GENAI_API_KEY',
+]);
+$geminiModelRaw = resolve_config_value('GEMINI_MODEL', 'gemini-2.5-flash') ?: 'gemini-2.5-flash';
+$geminiModel = normalize_gemini_model($geminiModelRaw);
+$geminiFallbackModelRaw = resolve_config_value('GEMINI_FALLBACK_MODEL', 'gemini-1.5-flash') ?: 'gemini-1.5-flash';
+$geminiFallbackModel = normalize_gemini_model($geminiFallbackModelRaw);
 $diagFlag = (string)($body['diag'] ?? ($_GET['diag'] ?? ''));
+if ($diagFlag === 'status') {
+  echo json_encode([
+    'diag' => true,
+    'mode' => $assistantMode,
+    'gemini_model' => $geminiModel,
+    'gemini_key_detected' => ($geminiKey !== null && trim((string)$geminiKey) !== ''),
+    'openai_key_detected' => ($openaiKey !== null && trim((string)$openaiKey) !== ''),
+  ]);
+  exit;
+}
 if ($diagFlag === '1') {
   echo json_encode([
     'diag' => true,
@@ -1035,28 +1692,193 @@ if ($diagFlag === '1') {
     'fallback_question' => $fallbackQuestion,
     'messages_count' => is_array($messages) ? count($messages) : 0,
     'last_user_message' => last_user_message(is_array($messages) ? $messages : []),
+    'assistant_mode' => $assistantMode,
+    'gemini_model' => $geminiModel,
+    'gemini_key_detected' => ($geminiKey !== null && trim((string)$geminiKey) !== ''),
+    'openai_key_detected' => ($openaiKey !== null && trim((string)$openaiKey) !== ''),
   ]);
   exit;
 }
+
 $requestStartedAt = microtime(true);
+$attachment = normalize_attachment($body['attachment'] ?? null);
+$hasAttachment = is_array($attachment) && (
+  trim((string)($attachment['text'] ?? '')) !== '' || trim((string)($attachment['base64'] ?? '')) !== ''
+);
 
 $websiteKb = website_knowledge_snapshot();
 $rt = realtime_hospital_data();
 $realtimeSnapshot = (string)($rt['snapshot_text'] ?? '');
-$assistantMode = strtolower((string)(resolve_config_value('CHAT_ASSISTANT_MODE', 'rag') ?? 'rag'));
-$openaiKey = resolve_config_value('OPENAI_API_KEY');
-$geminiKey = resolve_config_value('GEMINI_API_KEY')
-  ?: resolve_config_value('GOOGLE_API_KEY')
-  ?: resolve_config_value('GOOGLE_GENAI_API_KEY');
-$geminiModelRaw = resolve_config_value('GEMINI_MODEL', 'gemini-2.5-flash') ?: 'gemini-2.5-flash';
-$geminiModel = normalize_gemini_model($geminiModelRaw);
 $latestQuestion = last_user_message($messages);
 $intent = classify_intent($latestQuestion);
+$docAnalysisRequested = is_document_analysis_query($latestQuestion);
 $baseTopK = (int)(resolve_config_value('RAG_TOP_K', '8') ?? '8');
 $effectiveTopK = rag_autotune_top_k(max(4, $baseTopK));
 $ragChunks = rag_base_chunks($websiteKb, $rt, $realtimeSnapshot);
 $ragMatches = retrieve_rag_context($latestQuestion, $ragChunks, $effectiveTopK);
 $ragContext = rag_context_text($ragMatches);
+
+// Force document-analysis requests through model path first so they don't fall into generic fallback text.
+if ($docAnalysisRequested) {
+  $attachmentText = is_array($attachment) ? trim((string)($attachment['text'] ?? '')) : '';
+  $attachmentMime = is_array($attachment) ? strtolower(trim((string)($attachment['mime'] ?? ''))) : '';
+  $attachmentBase64 = is_array($attachment) ? trim((string)($attachment['base64'] ?? '')) : '';
+  if ($attachmentText === '' && $attachmentBase64 !== '' && ($attachmentMime === 'application/pdf' || str_contains((string)($attachment['name'] ?? ''), '.pdf'))) {
+    $pdfExtract = extract_text_from_pdf_base64($attachmentBase64);
+    if ($pdfExtract !== '' && is_array($attachment)) {
+      $attachment['text'] = $pdfExtract;
+      $attachmentText = $pdfExtract;
+    }
+  }
+
+  $geminiDocError = '';
+  if ($geminiKey) {
+    $geminiDoc = call_gemini_document_response($latestQuestion, $geminiKey, $geminiModel, $attachment);
+    if ($geminiDoc !== null) {
+      $isGeminiApiError = str_starts_with($geminiDoc, 'Attachment analysis API error:');
+      $isQuotaOrRateLimit = $isGeminiApiError && (
+        stripos($geminiDoc, 'quota exceeded') !== false ||
+        stripos($geminiDoc, 'rate limit') !== false ||
+        stripos($geminiDoc, '429') !== false
+      );
+      if ($isQuotaOrRateLimit) {
+        // Automatic fallback to secondary Gemini model when primary hits quota.
+        if ($geminiFallbackModel !== '' && strcasecmp($geminiFallbackModel, $geminiModel) !== 0) {
+          $geminiDocAlt = call_gemini_document_response($latestQuestion, $geminiKey, $geminiFallbackModel, $attachment);
+          if ($geminiDocAlt !== null && !str_starts_with($geminiDocAlt, 'Attachment analysis API error:')) {
+            echo json_encode([
+              'content' => with_prompt_catalogue($geminiDocAlt) . "\n\n[Note: Primary Gemini model quota was exceeded. Used fallback model: {$geminiFallbackModel}.]",
+              'mode' => 'doc-analysis-gemini-fallback-model',
+              'model' => $geminiFallbackModel,
+              'intent' => 'medical',
+            ]);
+            exit;
+          }
+        }
+        $geminiDocError = $geminiDoc;
+      } else {
+      echo json_encode([
+        'content' => with_prompt_catalogue($geminiDoc),
+        'mode' => 'doc-analysis-gemini',
+        'model' => $geminiModel,
+        'intent' => 'medical',
+      ]);
+      exit;
+      }
+    }
+  }
+  if (is_array($attachment) && $attachmentText !== '') {
+    $localDoc = analyze_document_text_fallback($attachmentText);
+    if ($localDoc !== null) {
+      echo json_encode([
+        'content' => with_prompt_catalogue($localDoc),
+        'mode' => 'doc-analysis-local-fallback',
+        'intent' => 'medical',
+      ]);
+      exit;
+    }
+  }
+  if ($openaiKey && is_array($attachment) && trim((string)($attachment['text'] ?? '')) !== '') {
+    $requestMessages = [
+      ['role' => 'system', 'content' => 'You are a clinical assistant. Analyze provided report/prescription text safely and concisely.'],
+      ['role' => 'user', 'content' => "Attached report/prescription text:\n" . trim((string)$attachment['text'])],
+      ['role' => 'user', 'content' => "Summarize key findings, abnormal values, medicines/tests, cautions, and next steps."],
+    ];
+    $model = resolve_config_value('OPENAI_MODEL');
+    if (!$model) $model = 'gpt-4o-mini';
+    $payload = json_encode([
+      'model' => $model,
+      'messages' => $requestMessages,
+      'temperature' => 0.2,
+    ]);
+    $ch = curl_init('https://api.openai.com/v1/chat/completions');
+    curl_setopt_array($ch, [
+      CURLOPT_POST => true,
+      CURLOPT_HTTPHEADER => [
+        'Content-Type: application/json',
+        'Authorization: Bearer ' . $openaiKey,
+      ],
+      CURLOPT_POSTFIELDS => $payload,
+      CURLOPT_RETURNTRANSFER => true,
+      CURLOPT_TIMEOUT => 30,
+    ]);
+    $raw = curl_exec($ch);
+    $status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+    curl_close($ch);
+    $resp = $raw ? json_decode($raw, true) : null;
+    if ($raw !== false && $status >= 200 && $status < 300 && is_array($resp)) {
+      $content = trim((string)($resp['choices'][0]['message']['content'] ?? ''));
+      if ($content !== '') {
+        if ($geminiDocError !== '') {
+          $content = $content . "\n\n[Note: Gemini quota was temporarily exceeded, so this response used fallback model processing.]";
+        }
+        echo json_encode([
+          'content' => with_prompt_catalogue($content),
+          'mode' => 'doc-analysis-openai-text-fallback',
+          'intent' => 'medical',
+        ]);
+        exit;
+      }
+    }
+  }
+  if ($openaiKey && is_array($attachment)) {
+    $openaiVisionDoc = call_openai_document_fallback($openaiKey, $attachment);
+    if ($openaiVisionDoc !== null && !str_starts_with($openaiVisionDoc, 'OPENAI_ERROR:')) {
+      if ($geminiDocError !== '') {
+        $openaiVisionDoc .= "\n\n[Note: Gemini quota was temporarily exceeded, so this response used fallback model processing.]";
+      }
+      echo json_encode([
+        'content' => with_prompt_catalogue($openaiVisionDoc),
+        'mode' => 'doc-analysis-openai-vision-fallback',
+        'intent' => 'medical',
+      ]);
+      exit;
+    }
+    if (is_string($openaiVisionDoc) && str_starts_with($openaiVisionDoc, 'OPENAI_ERROR:') && $geminiDocError !== '') {
+      echo json_encode([
+        'content' => $geminiDocError . "\n\nOpenAI fallback failed: " . substr($openaiVisionDoc, strlen('OPENAI_ERROR: ')),
+        'mode' => 'doc-analysis-fallback-error',
+        'intent' => 'medical',
+      ]);
+      exit;
+    }
+  }
+  if ($geminiDocError !== '') {
+    echo json_encode([
+      'content' => $geminiDocError,
+      'mode' => 'doc-analysis-gemini-error',
+      'intent' => 'medical',
+    ]);
+    exit;
+  }
+  if ($hasAttachment) {
+    if (!$geminiKey && !$openaiKey) {
+      echo json_encode([
+        'content' => "I received the file, but AI analysis key is not available on the server runtime. "
+          . "Please configure GEMINI_API_KEY for this API path and retry.",
+        'mode' => 'doc-analysis-missing-key',
+        'intent' => 'medical',
+      ]);
+      exit;
+    }
+    echo json_encode([
+      'content' => "I received the file, but readable medical text could not be extracted. "
+        . "This looks like a scanned/image PDF. Please upload a clearer text-based PDF or image with readable text.",
+      'mode' => 'doc-analysis-unreadable',
+      'intent' => 'medical',
+    ]);
+    exit;
+  }
+  $fallbackDoc = $hasAttachment
+    ? "I received the attachment, but analysis could not be completed. Please retry with a clear image/PDF or text file."
+    : "Please attach the medical report/prescription file, then ask me to analyze it.";
+  echo json_encode([
+    'content' => $fallbackDoc,
+    'mode' => 'doc-analysis-fallback',
+    'intent' => 'medical',
+  ]);
+  exit;
+}
 
 if ($assistantMode === 'rag') {
   $sqlAnswer = sql_grounded_answer($latestQuestion, $rt);
@@ -1082,7 +1904,7 @@ if ($assistantMode === 'rag') {
   }
 
   if ($geminiKey) {
-    $geminiText = call_gemini_response($messages, $ragContext, $realtimeSnapshot, $geminiKey, $geminiModel);
+    $geminiText = call_gemini_response($messages, $ragContext, $realtimeSnapshot, $geminiKey, $geminiModel, $attachment);
     if ($geminiText !== null) {
       $citations = rag_chunk_citations($ragMatches);
       $final = with_prompt_catalogue($geminiText) . format_citations($citations);
@@ -1119,6 +1941,15 @@ if ($assistantMode === 'rag') {
       ['role' => 'system', 'content' => $ragPrompt],
       ['role' => 'system', 'content' => $ragContext],
     ];
+    if ($hasAttachment) {
+      $attName = trim((string)($attachment['name'] ?? 'attachment'));
+      $attText = trim((string)($attachment['text'] ?? ''));
+      if ($attText !== '') {
+        $requestMessages[] = ['role' => 'system', 'content' => "Attached document ({$attName}) extracted text:\n" . $attText];
+      } else {
+        $requestMessages[] = ['role' => 'system', 'content' => "User attached a medical file ({$attName}). If document text is unavailable, ask user to upload clearer text/image/PDF and provide best-effort guidance."];
+      }
+    }
     foreach ($messages as $m) {
       if (!is_array($m)) continue;
       $role = (string)($m['role'] ?? '');
@@ -1176,11 +2007,14 @@ if ($assistantMode === 'rag') {
     }
   }
 
-  $localFallback = local_rag_fallback_answer($intent, $latestQuestion, $websiteKb, $rt, $ragMatches);
+  $localFallback = local_rag_fallback_answer($intent, $latestQuestion, $websiteKb, $rt, $ragMatches, $hasAttachment);
   $fallbackText = (string)($localFallback['text'] ?? '');
   $fallbackCitations = is_array($localFallback['citations'] ?? null) ? $localFallback['citations'] : [];
-  $fallback = ($fallbackText !== '' ? $fallbackText : generic_free_assistant_response($messages, $websiteKb, $rt))
+  $fallback = ($fallbackText !== '' ? $fallbackText : generic_free_assistant_response($messages, $websiteKb, $rt, $hasAttachment))
     . format_citations($fallbackCitations);
+  if ($attachment && !$geminiKey) {
+    $fallback .= "\n\nAttached report/prescription analysis requires Gemini key configuration on server.";
+  }
   rag_log_event([
     'mode' => 'rag-free-fallback',
     'intent' => $intent,
@@ -1201,7 +2035,7 @@ if ($assistantMode === 'rag') {
 
 if ($assistantMode === 'free') {
   echo json_encode([
-    'content' => with_prompt_catalogue(generic_free_assistant_response($messages, $websiteKb, $rt)),
+    'content' => with_prompt_catalogue(generic_free_assistant_response($messages, $websiteKb, $rt, $hasAttachment)),
     'mode' => 'free',
   ]);
   exit;
@@ -1209,7 +2043,7 @@ if ($assistantMode === 'free') {
 
 if ($assistantMode === 'gemini') {
   if ($geminiKey) {
-    $geminiText = call_gemini_response($messages, $websiteKb, $realtimeSnapshot, $geminiKey, $geminiModel);
+    $geminiText = call_gemini_response($messages, $websiteKb, $realtimeSnapshot, $geminiKey, $geminiModel, $attachment);
     if ($geminiText !== null) {
       echo json_encode([
         'content' => with_prompt_catalogue($geminiText),
@@ -1221,7 +2055,7 @@ if ($assistantMode === 'gemini') {
   }
 
   echo json_encode([
-    'content' => with_prompt_catalogue(generic_free_assistant_response($messages, $websiteKb, $rt)),
+    'content' => with_prompt_catalogue(generic_free_assistant_response($messages, $websiteKb, $rt, $hasAttachment)),
     'mode' => 'free-fallback',
   ]);
   exit;

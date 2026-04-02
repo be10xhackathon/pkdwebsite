@@ -1125,8 +1125,9 @@ const Billing = () => {
     const headerTopOffset = normalizedPrintBillType === "OPD" ? "-6px" : "0px";
     const headerImageWidth = "44%";
     const headerAddressLineHeight = "1.25";
-    const printPageRule =
-      normalizedPrintBillType === "OPD"
+    const printPageRule = isAdvanceOnlyPrint
+      ? "@page { size: A5 landscape; margin: 8mm; }"
+      : normalizedPrintBillType === "OPD"
         ? "@page { size: A5 landscape; margin: 8mm; }"
         : normalizedPrintBillType === "IPD"
           ? "@page { size: A4 portrait; margin: 8mm; }"
