@@ -37,6 +37,8 @@ type BillRow = {
   payment_status?: string;
   total_amount?: string | number;
   paid_amount?: string | number;
+  advance_payment?: string | number;
+  advance_amount?: string | number;
   balance_amount?: string | number;
   dr_total?: string | number;
   dr_toal?: string | number;
@@ -313,10 +315,12 @@ const Reports = () => {
   const billingTotals = useMemo(() => {
     return filteredBillingRows.reduce(
       (acc, b) => {
-        const totalAmount = Number(b.total_amount ?? 0);
+        const paidAmount = Number(b.paid_amount ?? 0);
+        const advancePayment = Number((b as any).advance_payment ?? (b as any).advance_amount ?? 0);
+        const dashboardPaidAmount = (Number.isFinite(paidAmount) ? paidAmount : 0) + (Number.isFinite(advancePayment) ? advancePayment : 0);
         const doctorShare = Number(b.dr_total ?? b.dr_toal ?? 0);
-        const nursingHomeShare = Number(b.nh_total ?? 0);
-        acc.totalAmount += Number.isFinite(totalAmount) ? totalAmount : 0;
+        const nursingHomeShare = dashboardPaidAmount - (Number.isFinite(doctorShare) ? doctorShare : 0);
+        acc.totalAmount += dashboardPaidAmount;
         acc.doctorShare += Number.isFinite(doctorShare) ? doctorShare : 0;
         acc.nursingHomeShare += Number.isFinite(nursingHomeShare) ? nursingHomeShare : 0;
         return acc;
@@ -327,9 +331,11 @@ const Reports = () => {
 
   const buildBillingExportRows = () =>
     filteredBillingRows.map((b, idx) => {
-      const totalAmount = Number(b.total_amount ?? 0);
+      const paidAmount = Number(b.paid_amount ?? 0);
+      const advancePayment = Number((b as any).advance_payment ?? (b as any).advance_amount ?? 0);
+      const dashboardPaidAmount = (Number.isFinite(paidAmount) ? paidAmount : 0) + (Number.isFinite(advancePayment) ? advancePayment : 0);
       const doctorShare = Number(b.dr_total ?? b.dr_toal ?? 0);
-      const nursingHomeShare = Number(b.nh_total ?? 0);
+      const nursingHomeShare = dashboardPaidAmount - (Number.isFinite(doctorShare) ? doctorShare : 0);
       const visitType = resolveVisitType(b);
       return {
         slNo: String(idx + 1),
@@ -340,7 +346,7 @@ const Reports = () => {
         patientName: String(b.patient_name || "-"),
         visitType,
         status: String(b.payment_status || "-"),
-        totalAmount: (Number.isFinite(totalAmount) ? totalAmount : 0).toFixed(2),
+        totalAmount: dashboardPaidAmount.toFixed(2),
         doctorShare: (Number.isFinite(doctorShare) ? doctorShare : 0).toFixed(2),
         nursingHomeShare: (Number.isFinite(nursingHomeShare) ? nursingHomeShare : 0).toFixed(2),
       };
@@ -358,7 +364,7 @@ const Reports = () => {
       "Patient Name": r.patientName,
       "Visit Type": r.visitType,
       Status: r.status,
-      "Total Amount": Number(r.totalAmount),
+      "Paid Amount (Adv + Paid)": Number(r.totalAmount),
       "Doctor's Share": Number(r.doctorShare),
       "Nursing Home Share": Number(r.nursingHomeShare),
     }));
@@ -371,7 +377,7 @@ const Reports = () => {
       "Patient Name": "",
       "Visit Type": "",
       Status: "",
-      "Total Amount": Number(billingTotals.totalAmount.toFixed(2)),
+      "Paid Amount (Adv + Paid)": Number(billingTotals.totalAmount.toFixed(2)),
       "Doctor's Share": Number(billingTotals.doctorShare.toFixed(2)),
       "Nursing Home Share": Number(billingTotals.nursingHomeShare.toFixed(2)),
     } as any);
@@ -408,7 +414,7 @@ const Reports = () => {
       <table>
         <thead><tr>
           <th>Sl. No.</th><th>Doctor Name</th><th>Bill No</th><th>Date</th><th>UHID</th><th>Patient Name</th><th>Visit Type</th>
-          <th>Status</th><th>Total Amount</th><th>Doctor's Share</th><th>Nursing Home Share</th>
+          <th>Status</th><th>Paid Amount (Adv + Paid)</th><th>Doctor's Share</th><th>Nursing Home Share</th>
         </tr></thead>
         <tbody>${bodyRows}</tbody>
         <tfoot><tr><td colspan="8">TOTAL</td><td>${billingTotals.totalAmount.toFixed(2)}</td><td>${billingTotals.doctorShare.toFixed(
@@ -571,16 +577,21 @@ const Reports = () => {
                   <th className="px-3 py-2 font-medium">Patient Name</th>
                   <th className="px-3 py-2 font-medium">Visit Type</th>
                   <th className="px-3 py-2 font-medium">Status</th>
-                  <th className="px-3 py-2 font-medium text-right">Total Amount</th>
+                  <th className="px-3 py-2 font-medium text-right">
+                    <div className="leading-tight">Paid Amount</div>
+                    <div className="text-[11px] font-normal text-muted-foreground">(Adv + Paid)</div>
+                  </th>
                   <th className="px-3 py-2 font-medium text-right">Doctor&apos;s Share</th>
                   <th className="px-3 py-2 font-medium text-right">Nursing Home Share</th>
                 </tr>
               </thead>
               <tbody className="[&>tr:nth-child(odd)]:bg-sky-50 [&>tr:nth-child(even)]:bg-slate-100">
                 {filteredBillingRows.map((b, idx) => {
-                  const totalAmount = Number(b.total_amount ?? 0);
+                  const paidAmount = Number(b.paid_amount ?? 0);
+                  const advancePayment = Number((b as any).advance_payment ?? (b as any).advance_amount ?? 0);
+                  const dashboardPaidAmount = (Number.isFinite(paidAmount) ? paidAmount : 0) + (Number.isFinite(advancePayment) ? advancePayment : 0);
                   const doctorShare = Number(b.dr_total ?? b.dr_toal ?? 0);
-                  const nursingHomeShare = Number(b.nh_total ?? 0);
+                  const nursingHomeShare = dashboardPaidAmount - (Number.isFinite(doctorShare) ? doctorShare : 0);
                   const visitType = resolveVisitType(b);
                   return (
                   <tr key={`${b.bill_no || "bill"}-${idx}`} className="border-b">
@@ -592,7 +603,7 @@ const Reports = () => {
                     <td className="px-3 py-2">{String(b.patient_name || "-")}</td>
                     <td className="px-3 py-2">{visitType}</td>
                     <td className="px-3 py-2">{String(b.payment_status || "-")}</td>
-                    <td className="px-3 py-2 text-right">₹{(Number.isFinite(totalAmount) ? totalAmount : 0).toFixed(2)}</td>
+                    <td className="px-3 py-2 text-right">₹{dashboardPaidAmount.toFixed(2)}</td>
                     <td className="px-3 py-2 text-right">₹{(Number.isFinite(doctorShare) ? doctorShare : 0).toFixed(2)}</td>
                     <td className="px-3 py-2 text-right">₹{(Number.isFinite(nursingHomeShare) ? nursingHomeShare : 0).toFixed(2)}</td>
                   </tr>
